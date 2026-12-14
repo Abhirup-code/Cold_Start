@@ -1,0 +1,141 @@
+"""The chunker decides what retrieval can ever return, so it gets the closest attention."""
+
+from __future__ import annotations
+
+import pytest
+
+from cold_start.chunk import MAX_CHARS, MIN_CHARS, OVERLAP, chunk_id, split
+
+PAGE = """\
+Intro text before any heading at all, long enough that it is worth keeping on its own.
+
+# Installing
+
+Run the installer and wait for it to finish. It takes about a minute on a laptop.
+
+## Troubleshooting
+
+If it stops at ninety per cent, the disk is full. Clear some space and run it again.
+"""
+
+
+def test_a_page_splits_on_its_headings():
+    chunks = split(PAGE, "install.md")
+    assert [c.title for c in chunks] == ["", "Installing", "Troubleshooting"]
+
+
+def test_text_before_the_first_heading_is_kept():
+    assert split(PAGE, "install.md")[0].text.startswith("Intro text")
+
+
+def test_a_page_with_no_headings_is_one_chunk():
+    chunks = split("Just a paragraph of text, with nothing structural about it.", "flat.md")
+    assert len(chunks) == 1
+    assert chunks[0].title == ""
+
+
+def test_an_empty_page_produces_nothing():
+    assert split("", "empty.md") == []
+    assert split("   \n\n  ", "blank.md") == []
+
+
+def test_a_heading_with_no_body_is_dropped():
+    """A bare heading is a vector that means nothing and matches weakly everywhere."""
+    assert split("# Heading\n\n# Another\n\nReal text goes here, enough of it.", "x.md") == split(
+        "# Another\n\nReal text goes here, enough of it.", "x.md"
+    )
+
+
+def test_a_chunk_knows_where_it_came_from():
+    chunk = split(PAGE, "install.md")[1]
+    assert chunk.source == "install.md"
+    assert chunk.cite == "install.md#Installing"
+
+
+def test_a_chunk_with_no_heading_cites_just_the_file():
+    assert split("Some text with no heading above it at all.", "flat.md")[0].cite == "flat.md"
+
+
+def test_a_long_section_is_cut_up():
+    body = "\n\n".join(f"Paragraph number {n} with some words in it." for n in range(200))
+    chunks = split(f"# Big\n\n{body}", "big.md")
+    assert len(chunks) > 1
+    assert all(len(c.text) <= MAX_CHARS for c in chunks)
+
+
+def test_cuts_land_between_paragraphs_when_they_can():
+    body = "\n\n".join(f"Paragraph number {n} with some words in it." for n in range(200))
+    for chunk in split(f"# Big\n\n{body}", "big.md"):
+        assert chunk.text == chunk.text.strip()
+        assert not chunk.text.endswith(("Paragrap", "numbe"))
+
+
+def test_consecutive_pieces_overlap_so_a_sentence_across_a_cut_survives():
+    body = " ".join(f"word{n}" for n in range(1200))
+    chunks = split(f"# Run-on\n\n{body}", "run.md")
+    assert len(chunks) > 1
+    first_tail = set(chunks[0].text.split()[-10:])
+    assert first_tail & set(chunks[1].text.split()), "nothing carried over the cut"
+
+
+def test_one_enormous_word_still_terminates():
+    """No break anywhere means the cut has to land mid-word, or the loop never ends."""
+    chunks = split("# Wall\n\n" + "x" * (MAX_CHARS * 3), "wall.md")
+    assert len(chunks) >= 3
+    assert all(c.text for c in chunks)
+
+
+def test_a_scrap_joins_the_piece_before_it_rather_than_standing_alone():
+    page = "# Real\n\n" + "A proper paragraph with real content in it. " * 3 + "\n\n## Tiny\n\nok"
+    chunks = split(page, "scrap.md")
+    assert all(len(c.text) >= MIN_CHARS for c in chunks)
+    assert "ok" in chunks[-1].text
+
+
+def test_a_scrap_at_the_very_start_is_kept_because_there_is_nothing_to_join():
+    chunks = split("# T\n\nshort", "scrap.md")
+    assert len(chunks) == 1
+    assert chunks[0].text == "short"
+
+
+def test_ids_are_stable_across_runs():
+    assert [c.id for c in split(PAGE, "install.md")] == [c.id for c in split(PAGE, "install.md")]
+
+
+def test_editing_a_page_changes_the_ids_of_what_changed():
+    """Re-ingesting has to replace the old chunks, not store both versions."""
+    before = split(PAGE, "install.md")
+    after = split(PAGE.replace("ninety per cent", "fifty per cent"), "install.md")
+    assert before[-1].id != after[-1].id
+    assert before[0].id == after[0].id
+
+
+def test_the_same_text_in_two_files_gets_different_ids():
+    assert chunk_id("a.md", 0, "same") != chunk_id("b.md", 0, "same")
+
+
+def test_setext_underlines_are_not_treated_as_headings():
+    """A row of dashes under a table row would otherwise split the table in half."""
+    table = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\nAnd a sentence after it to pad this out."
+    assert len(split(table, "t.md")) == 1
+
+
+@pytest.mark.parametrize("hashes", ["#", "##", "######"])
+def test_headings_of_every_depth_are_found(hashes):
+    page = f"{hashes} Title\n\nSome body text that is long enough to survive the merge rule."
+    assert split(page, "d.md")[0].title == "Title"
+
+
+def test_seven_hashes_is_not_a_heading():
+    page = "####### Not a heading\n\nBody text long enough to stand on its own as a chunk."
+    assert split(page, "d.md")[0].title == ""
+
+
+def test_closing_hashes_are_stripped_from_the_title():
+    page = "## Title ##\n\nBody text long enough to stand on its own as a chunk here."
+    assert split(page, "d.md")[0].title == "Title"
+
+
+def test_the_overlap_is_smaller_than_the_limit():
+    """Otherwise a cut moves backwards and the splitter never reaches the end."""
+    assert 0 < OVERLAP < MAX_CHARS

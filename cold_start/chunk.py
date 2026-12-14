@@ -1,0 +1,118 @@
+"""Turning a document into the pieces that get embedded.
+
+A chunk is what retrieval returns and what the model is asked to answer from, so the
+useful size is "one idea with enough around it to stand alone". Splitting on headings
+gets that for documentation, because the person who wrote the page already decided
+where one idea ended. Splitting every N characters does not, and it is how you end up
+quoting half a sentence to someone at the wrong moment.
+
+Long sections still have to be cut, because an embedding model has a context limit and
+a 4,000 word page embedded whole is a vector that means nothing in particular. Those
+cuts land on paragraph boundaries where there is one and on whitespace otherwise, never
+mid-word, and consecutive pieces overlap so a sentence spanning a cut is still whole in
+one of them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+
+# Markdown ATX headings only. Setext underlines are rare in documentation and treating a
+# row of dashes as a heading would split tables down the middle.
+HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$", re.MULTILINE)
+PARAGRAPH = re.compile(r"\n\s*\n")
+
+# Big enough to hold a worked example, small enough that a sentence of it still matters
+# to the vector. Characters rather than tokens: it is the unit the splitter can see, and
+# a limit measured in the wrong unit with a safety margin beats a precise one that needs
+# the tokenizer loaded to apply.
+MAX_CHARS = 1200
+OVERLAP = 150
+# Below this a piece is not an idea, it is a stray heading or a one-line footer. Merging
+# it into its neighbour beats storing a vector that matches everything weakly.
+MIN_CHARS = 60
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """A piece of a document, with enough about where it came from to cite it."""
+
+    id: str
+    source: str
+    title: str
+    text: str
+
+    @property
+    def cite(self) -> str:
+        return f"{self.source}#{self.title}" if self.title else self.source
+
+
+def chunk_id(source: str, index: int, text: str) -> str:
+    """Stable across runs for the same text, so re-ingesting replaces rather than doubles.
+
+    The text is in the hash on purpose: edit a page and its chunks get new ids, which is
+    what tells the store that the old ones are gone rather than leaving both versions in
+    there to be retrieved against each other.
+    """
+    digest = hashlib.sha256(f"{source}\x00{index}\x00{text}".encode()).hexdigest()
+    return digest[:32]
+
+
+def _sections(text: str) -> list[tuple[str, str]]:
+    """(title, body) per heading. Text before the first heading keeps an empty title."""
+    marks = list(HEADING.finditer(text))
+    if not marks:
+        body = text.strip()
+        return [("", body)] if body else []
+    found = []
+    lead = text[: marks[0].start()].strip()
+    if lead:
+        found.append(("", lead))
+    for n, mark in enumerate(marks):
+        end = marks[n + 1].start() if n + 1 < len(marks) else len(text)
+        body = text[mark.end() : end].strip()
+        if body:
+            found.append((mark.group(2), body))
+    return found
+
+
+def _cut(body: str, limit: int = MAX_CHARS, overlap: int = OVERLAP) -> list[str]:
+    """Cut a long section at the latest paragraph break that fits, else at whitespace."""
+    if len(body) <= limit:
+        return [body]
+    pieces = []
+    start = 0
+    while start < len(body):
+        if len(body) - start <= limit:
+            pieces.append(body[start:].strip())
+            break
+        window = body[start : start + limit]
+        breaks = [m.start() for m in PARAGRAPH.finditer(window)]
+        cut = breaks[-1] if breaks else window.rfind(" ")
+        # A window with no break at all (one very long word) has to be cut mid-word, or
+        # the loop makes no progress and the function never returns.
+        if cut <= 0:
+            cut = limit
+        pieces.append(body[start : start + cut].strip())
+        start += max(cut - overlap, 1)
+    return [p for p in pieces if p]
+
+
+def split(text: str, source: str) -> list[Chunk]:
+    """The chunks of one document, in the order they appear in it."""
+    chunks: list[Chunk] = []
+    for title, body in _sections(text):
+        for piece in _cut(body):
+            if chunks and len(piece) < MIN_CHARS:
+                # Too small to stand alone, so it joins the piece before it rather than
+                # becoming a vector that is weakly near everything.
+                last = chunks[-1]
+                merged = f"{last.text}\n\n{piece}"
+                chunks[-1] = Chunk(
+                    chunk_id(source, len(chunks) - 1, merged), source, last.title, merged
+                )
+                continue
+            chunks.append(Chunk(chunk_id(source, len(chunks), piece), source, title, piece))
+    return chunks
