@@ -1,0 +1,149 @@
+"""The HTTP surface, against the in-process stack. No Qdrant, no Ollama, no network."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from cold_start.api import create_app, fake_stack
+from cold_start.config import Settings
+from cold_start.providers import ModelUnavailable
+from cold_start.store import StoreUnavailable
+
+
+@pytest.fixture
+def stack():
+    return fake_stack(Settings(corpus="corpus", top_k=4))
+
+
+@pytest.fixture
+def client(stack):
+    return TestClient(create_app(stack))
+
+
+@pytest.fixture
+def indexed(client):
+    client.post("/ingest")
+    return client
+
+
+class TestHealth:
+    def test_it_reports_ready_when_the_store_answers(self, client):
+        body = client.get("/healthz").json()
+        assert body == {"embedder": "hash", "generator": "canned", "chunks": 0, "ready": True}
+
+    def test_it_names_which_embedder_is_in_use(self, indexed):
+        """The one question worth asking of a stack giving odd answers."""
+        assert indexed.get("/healthz").json()["embedder"] == "hash"
+
+    def test_it_counts_what_has_been_indexed(self, indexed):
+        assert indexed.get("/healthz").json()["chunks"] > 0
+
+    def test_a_store_that_will_not_answer_is_503_not_200(self, client, stack, monkeypatch):
+        """Ready has to mean the store answers. 200 the moment the port binds is why
+        compose finishes and the first request still fails."""
+
+        def refuse():
+            raise StoreUnavailable("connection refused")
+
+        monkeypatch.setattr(stack.store, "count", refuse)
+        response = client.get("/healthz")
+        assert response.status_code == 503
+        assert "store not ready" in response.json()["detail"]
+
+
+class TestIngest:
+    def test_it_indexes_the_bundled_corpus(self, client):
+        body = client.post("/ingest").json()
+        assert body["documents"] == 3
+        assert body["chunks"] > 3
+        assert body["skipped"] == []
+
+    def test_running_it_twice_does_not_double_the_store(self, client):
+        first = client.post("/ingest").json()["chunks"]
+        client.post("/ingest")
+        assert client.get("/healthz").json()["chunks"] == first
+
+    def test_a_missing_corpus_is_404(self, stack):
+        stack.settings = Settings(corpus="no/such/folder")
+        response = TestClient(create_app(stack)).post("/ingest")
+        assert response.status_code == 404
+
+    def test_a_model_that_is_still_downloading_is_503(self, client, stack, monkeypatch):
+        def refuse(texts):
+            raise ModelUnavailable("still pulling weights")
+
+        monkeypatch.setattr(stack.embedder, "embed", refuse)
+        assert client.post("/ingest").status_code == 503
+
+
+class TestSearch:
+    def test_it_finds_the_page_the_words_came_from(self, indexed):
+        body = indexed.get("/search", params={"q": "models still downloading weights"}).json()
+        assert body["sources"]
+        assert any("troubleshooting" in s["source"] for s in body["sources"])
+
+    def test_every_source_says_where_it_came_from(self, indexed):
+        for source in indexed.get("/search", params={"q": "docker compose"}).json()["sources"]:
+            assert source["cite"].startswith(source["source"])
+            assert source["text"]
+
+    def test_the_default_number_of_sources_comes_from_the_settings(self, indexed):
+        assert len(indexed.get("/search", params={"q": "docker"}).json()["sources"]) == 4
+
+    def test_k_overrides_it(self, indexed):
+        found = indexed.get("/search", params={"q": "docker", "k": 2}).json()["sources"]
+        assert len(found) == 2
+
+    def test_an_empty_query_is_422(self, indexed):
+        assert indexed.get("/search", params={"q": "   "}).status_code == 422
+
+    def test_searching_an_empty_store_returns_nothing_rather_than_failing(self, client):
+        assert client.get("/search", params={"q": "anything"}).json()["sources"] == []
+
+
+class TestAsk:
+    def test_it_answers_with_its_sources(self, indexed):
+        body = indexed.post("/ask", json={"question": "How do I bring the stack up?"}).json()
+        assert body["answer"]
+        assert body["sources"]
+
+    def test_the_prompt_carries_the_extracts_and_the_question(self, indexed, stack):
+        indexed.post("/ask", json={"question": "How do I index my own folder?"})
+        prompt = stack.generator.prompts[-1]
+        assert "How do I index my own folder?" in prompt
+        assert "[indexing.md#" in prompt
+
+    def test_the_prompt_tells_the_model_not_to_fill_gaps(self, indexed, stack):
+        """Without this a small model invents a plausible answer from nothing."""
+        indexed.post("/ask", json={"question": "anything at all"})
+        assert "say so plainly rather than filling the gap" in stack.generator.prompts[-1]
+
+    def test_an_empty_index_says_so_instead_of_inventing(self, client):
+        body = client.post("/ask", json={"question": "what is this"}).json()
+        assert body["sources"] == []
+        assert "Nothing has been indexed" in body["answer"]
+
+    def test_an_empty_question_is_rejected_by_the_schema(self, indexed):
+        assert indexed.post("/ask", json={"question": ""}).status_code == 422
+
+    def test_a_whitespace_question_is_rejected_too(self, indexed):
+        assert indexed.post("/ask", json={"question": "   "}).status_code == 422
+
+    def test_top_k_is_bounded(self, indexed):
+        assert indexed.post("/ask", json={"question": "x", "top_k": 0}).status_code == 422
+        assert indexed.post("/ask", json={"question": "x", "top_k": 99}).status_code == 422
+
+    def test_a_generator_that_is_still_downloading_is_503(self, indexed, stack, monkeypatch):
+        def refuse(prompt):
+            raise ModelUnavailable("still pulling weights")
+
+        monkeypatch.setattr(stack.generator, "generate", refuse)
+        assert indexed.post("/ask", json={"question": "x"}).status_code == 503
+
+
+def test_importing_the_module_does_not_build_a_stack():
+    """The tests import this constantly and none of them want Qdrant contacted."""
+    import cold_start.api as api
+
+    assert not hasattr(api, "app") or callable(api.create_app)

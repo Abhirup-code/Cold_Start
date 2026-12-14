@@ -1,0 +1,191 @@
+"""The HTTP surface.
+
+Four endpoints. /healthz is the one compose waits on, so it has to mean something: it
+reports ready only when the store will actually answer a query, not when the process has
+started. A health check that returns 200 the moment uvicorn binds a port is why
+`docker compose up` finishes and the first request still fails.
+
+/search and /ask are deliberately separate. When an answer is wrong, the first question
+is always whether retrieval found the right pages or the model wrote nonsense from the
+right pages, and you can only tell those apart if you can see the chunks without the
+model in the way.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from pydantic import BaseModel, Field
+
+from cold_start.chunk import Chunk
+from cold_start.config import Settings
+from cold_start.ingest import ingest, read_folder
+from cold_start.providers import (
+    Embedder,
+    Generator,
+    HashEmbedder,
+    ModelUnavailable,
+    OllamaEmbedder,
+    OllamaGenerator,
+)
+from cold_start.store import MemoryStore, QdrantStore, StoreUnavailable, VectorStore
+
+PROMPT = """\
+Answer the question using only the extracts below. If they do not contain the answer,
+say so plainly rather than filling the gap. Cite the sources you used.
+
+{context}
+
+Question: {question}
+Answer:"""
+
+
+@dataclass
+class Stack:
+    """The three pieces the endpoints need, built once and handed to each request."""
+
+    settings: Settings
+    embedder: Embedder
+    generator: Generator
+    store: VectorStore
+
+    def context(self, hits) -> str:
+        return "\n\n".join(f"[{h.chunk.cite}]\n{h.chunk.text}" for h in hits)
+
+
+class Ask(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    top_k: int | None = Field(default=None, ge=1, le=20)
+
+
+class Source(BaseModel):
+    cite: str
+    source: str
+    title: str
+    text: str
+    score: float
+
+    @classmethod
+    def of(cls, chunk: Chunk, score: float) -> Source:
+        return cls(
+            cite=chunk.cite,
+            source=chunk.source,
+            title=chunk.title,
+            text=chunk.text,
+            score=score,
+        )
+
+
+def build_stack(settings: Settings) -> Stack:
+    """The real stack: Ollama and Qdrant, neither of which is contacted here."""
+    return Stack(
+        settings=settings,
+        embedder=OllamaEmbedder(settings.ollama_url, settings.embed_model),
+        generator=OllamaGenerator(settings.ollama_url, settings.chat_model),
+        store=QdrantStore(settings.qdrant_url, settings.collection),
+    )
+
+
+def fake_stack(settings: Settings | None = None) -> Stack:
+    """The same app with nothing outside the process. What the tests run against."""
+    from cold_start.providers import CannedGenerator
+
+    settings = settings or Settings(corpus="corpus")
+    return Stack(
+        settings=settings,
+        embedder=HashEmbedder(),
+        generator=CannedGenerator(),
+        store=MemoryStore(),
+    )
+
+
+def current(request: Request) -> Stack:
+    """The stack this app was built with.
+
+    Module level, not a closure inside create_app. This file uses
+    `from __future__ import annotations`, so every annotation is a string that FastAPI
+    resolves against the module's globals: a dependency defined inside create_app is not
+    in them, and FastAPI quietly falls back to treating the parameter as a query string
+    field. Every endpoint then answers 422 asking for a "stack" query parameter.
+    """
+    return request.app.state.stack
+
+
+def create_app(stack: Stack | None = None) -> FastAPI:
+    stack = stack or build_stack(Settings.from_env())
+    app = FastAPI(title="Cold Start", version="0.1.0")
+    app.state.stack = stack
+
+    @app.get("/healthz")
+    def healthz(stack: Annotated[Stack, Depends(current)]) -> dict:
+        """Ready means the store will answer, not that the process is running."""
+        body = {
+            "embedder": getattr(stack.embedder, "name", type(stack.embedder).__name__),
+            "generator": getattr(stack.generator, "name", type(stack.generator).__name__),
+        }
+        try:
+            body["chunks"] = stack.store.count()
+        except StoreUnavailable as exc:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, f"store not ready: {exc}"
+            ) from exc
+        body["ready"] = True
+        return body
+
+    @app.post("/ingest")
+    def ingest_corpus(stack: Annotated[Stack, Depends(current)]) -> dict:
+        try:
+            report = ingest(read_folder(stack.settings.corpus), stack.embedder, stack.store)
+        except FileNotFoundError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        except (ModelUnavailable, StoreUnavailable) as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+        return {"documents": report.documents, "chunks": report.chunks, "skipped": report.skipped}
+
+    @app.get("/search")
+    def search(stack: Annotated[Stack, Depends(current)], q: str, k: int | None = None) -> dict:
+        """Retrieval on its own, so a wrong answer can be blamed on the right half."""
+        hits = _retrieve(stack, q, k)
+        return {"query": q, "sources": [Source.of(h.chunk, h.score) for h in hits]}
+
+    @app.post("/ask")
+    def ask(body: Ask, stack: Annotated[Stack, Depends(current)]) -> dict:
+        hits = _retrieve(stack, body.question, body.top_k)
+        if not hits:
+            return {
+                "question": body.question,
+                "answer": "Nothing has been indexed yet, so there is nothing to answer from.",
+                "sources": [],
+            }
+        prompt = PROMPT.format(context=stack.context(hits), question=body.question)
+        try:
+            answer = stack.generator.generate(prompt)
+        except ModelUnavailable as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+        return {
+            "question": body.question,
+            "answer": answer,
+            "sources": [Source.of(h.chunk, h.score) for h in hits],
+        }
+
+    return app
+
+
+def _retrieve(stack: Stack, query: str, k: int | None):
+    text = query.strip()
+    if not text:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "ask something")
+    try:
+        vector = stack.embedder.embed([text])[0]
+        return stack.store.search(vector, k or stack.settings.top_k)
+    except (ModelUnavailable, StoreUnavailable) as exc:
+        # Still starting is not a server fault, and answering 500 for it would have a
+        # load balancer take the container out instead of waiting for it.
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+
+
+# uvicorn cold_start.api:create_app --factory
+# A factory rather than a module-level app, so importing this file does not build a
+# stack: the tests import it constantly and none of them want Qdrant contacted.
