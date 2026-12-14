@@ -1,0 +1,33 @@
+[project]
+name = "cold-start"
+version = "0.1.0"
+description = "A documentation question-answering stack that comes up in one command"
+requires-python = ">=3.13"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.34",
+  "httpx>=0.28",
+  "qdrant-client>=1.12",
+]
+
+[project.scripts]
+cold-start = "cold_start.__main__:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["cold_start*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+addopts = "--cov=cold_start --cov-report=term-missing --cov-fail-under=90"
+testpaths = ["tests"]
+filterwarnings = ["error"]
