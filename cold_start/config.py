@@ -1,0 +1,69 @@
+"""Settings, read from the environment once.
+
+Defaults are the compose service names, so the container needs no environment at all to
+work. Running outside compose means pointing two URLs at localhost, which is the only
+difference between the two ways of starting this.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+# Small, fast, and it fits in a laptop's memory alongside the chat model. Pinned by tag
+# rather than left floating, because "the embedding model changed under us" shows up as
+# search quietly getting worse rather than as anything breaking.
+EMBED_MODEL = "nomic-embed-text:v1.5"
+CHAT_MODEL = "llama3.2:1b"
+
+
+@dataclass(frozen=True)
+class Settings:
+    qdrant_url: str = "http://qdrant:6333"
+    ollama_url: str = "http://ollama:11434"
+    collection: str = "docs"
+    embed_model: str = EMBED_MODEL
+    chat_model: str = CHAT_MODEL
+    corpus: str = "/app/corpus"
+    top_k: int = 4
+    # The stack answers with HashEmbedder until the real model has downloaded, so a
+    # fresh machine is useful in seconds rather than minutes. It finds only near-identical
+    # text, so it is a way to prove the wiring, not a way to answer questions.
+    allow_hash_fallback: bool = True
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> Settings:
+        source = os.environ if env is None else env
+        return cls(
+            qdrant_url=source.get("QDRANT_URL", cls.qdrant_url),
+            ollama_url=source.get("OLLAMA_URL", cls.ollama_url),
+            collection=source.get("COLLECTION", cls.collection),
+            embed_model=source.get("EMBED_MODEL", cls.embed_model),
+            chat_model=source.get("CHAT_MODEL", cls.chat_model),
+            corpus=source.get("CORPUS", cls.corpus),
+            top_k=_positive(source.get("TOP_K"), cls.top_k, "TOP_K"),
+            allow_hash_fallback=_flag(source.get("ALLOW_HASH_FALLBACK"), cls.allow_hash_fallback),
+        )
+
+
+def _positive(raw: str | None, fallback: int, name: str) -> int:
+    """A count from the environment, or a clear complaint.
+
+    Falling back to the default on a typo would mean TOP_K=foor silently retrieving four
+    chunks and nobody finding out why their setting did nothing.
+    """
+    if raw is None or raw == "":
+        return fallback
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number, not {raw!r}") from None
+    if value < 1:
+        raise ValueError(f"{name} must be 1 or more, not {value}")
+    return value
+
+
+def _flag(raw: str | None, fallback: bool) -> bool:
+    if raw is None or raw == "":
+        return fallback
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
