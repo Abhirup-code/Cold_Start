@@ -1,0 +1,182 @@
+"""Where the vectors live.
+
+Qdrant in the compose stack, a dictionary in the tests. The interface is three calls
+because that is all retrieval needs, and a narrow interface is one you can hold both
+implementations to with the same tests.
+
+MemoryStore is not a toy: the test for "search returns the nearest chunk first" should
+pass against both, and when it passes against one and not the other that difference is
+the bug. Its cosine is the same arithmetic Qdrant does, written out.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
+
+from cold_start.chunk import Chunk
+
+
+@dataclass(frozen=True)
+class Hit:
+    """A chunk retrieval found, and how near it was."""
+
+    chunk: Chunk
+    score: float
+
+
+@runtime_checkable
+class VectorStore(Protocol):
+    def ensure(self, dim: int) -> None:
+        """Make the collection if it is not there. Safe to call on every start."""
+
+    def upsert(self, chunks: list[Chunk], vectors: list[list[float]]) -> int:
+        """Store chunks by id, replacing any already there. Returns how many."""
+
+    def search(self, vector: list[float], limit: int) -> list[Hit]:
+        """The nearest chunks, nearest first."""
+
+    def count(self) -> int:
+        """How many chunks are stored."""
+
+
+class StoreUnavailable(RuntimeError):
+    """Raised when the vector database is not there or will not answer."""
+
+
+class MemoryStore:
+    """Vectors in a dictionary. Everything the tests need, none of the containers."""
+
+    def __init__(self) -> None:
+        self.vectors: dict[str, list[float]] = {}
+        self.chunks: dict[str, Chunk] = {}
+        self.dim: int | None = None
+
+    def ensure(self, dim: int) -> None:
+        self.dim = dim
+
+    def upsert(self, chunks: list[Chunk], vectors: list[list[float]]) -> int:
+        if len(chunks) != len(vectors):
+            raise StoreUnavailable(f"{len(chunks)} chunks against {len(vectors)} vectors")
+        for chunk, vector in zip(chunks, vectors, strict=True):
+            self.chunks[chunk.id] = chunk
+            self.vectors[chunk.id] = vector
+        return len(chunks)
+
+    def search(self, vector: list[float], limit: int) -> list[Hit]:
+        scored = [(_cosine(vector, v), key) for key, v in self.vectors.items()]
+        # Sorted by score, then by id, so two chunks at the same distance come back in
+        # the same order every run and a flapping test means something changed.
+        scored.sort(key=lambda pair: (-pair[0], pair[1]))
+        return [Hit(self.chunks[key], score) for score, key in scored[:limit]]
+
+    def count(self) -> int:
+        return len(self.chunks)
+
+
+class QdrantStore:
+    """The collection in the Qdrant container."""
+
+    def __init__(self, url: str, collection: str) -> None:
+        self.url = url
+        self.collection = collection
+        self._client = None
+
+    @property
+    def client(self):
+        # Built on first use rather than in __init__, so constructing the app does not
+        # need Qdrant to be up. The API can then start, report itself unready through
+        # /healthz, and begin answering when the container arrives, which is the whole
+        # point of a health check.
+        if self._client is None:
+            from qdrant_client import QdrantClient
+
+            # check_compatibility=False for two reasons. It calls out to Qdrant on a
+            # background thread the moment the client is built, which defeats building
+            # it lazily, and when Qdrant is not up that thread raises where nothing can
+            # catch it. The compose file pins the Qdrant image, so the version pair is
+            # already decided here rather than discovered at runtime.
+            self._client = QdrantClient(url=self.url, check_compatibility=False)
+        return self._client
+
+    def ensure(self, dim: int) -> None:
+        from qdrant_client.models import Distance, VectorParams
+
+        try:
+            if not self.client.collection_exists(self.collection):
+                self.client.create_collection(
+                    collection_name=self.collection,
+                    vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
+                )
+        except Exception as exc:  # qdrant-client raises several unrelated types
+            raise StoreUnavailable(f"{self.url}: {exc}") from exc
+
+    def upsert(self, chunks: list[Chunk], vectors: list[list[float]]) -> int:
+        from qdrant_client.models import PointStruct
+
+        if len(chunks) != len(vectors):
+            raise StoreUnavailable(f"{len(chunks)} chunks against {len(vectors)} vectors")
+        if not chunks:
+            return 0
+        points = [
+            PointStruct(
+                id=_point_id(chunk.id),
+                vector=vector,
+                payload={
+                    "chunk_id": chunk.id,
+                    "source": chunk.source,
+                    "title": chunk.title,
+                    "text": chunk.text,
+                },
+            )
+            for chunk, vector in zip(chunks, vectors, strict=True)
+        ]
+        try:
+            self.client.upsert(collection_name=self.collection, points=points, wait=True)
+        except Exception as exc:
+            raise StoreUnavailable(f"{self.url}: {exc}") from exc
+        return len(points)
+
+    def search(self, vector: list[float], limit: int) -> list[Hit]:
+        try:
+            found = self.client.query_points(
+                collection_name=self.collection, query=vector, limit=limit, with_payload=True
+            ).points
+        except Exception as exc:
+            raise StoreUnavailable(f"{self.url}: {exc}") from exc
+        return [
+            Hit(
+                Chunk(
+                    id=point.payload["chunk_id"],
+                    source=point.payload["source"],
+                    title=point.payload["title"],
+                    text=point.payload["text"],
+                ),
+                point.score,
+            )
+            for point in found
+        ]
+
+    def count(self) -> int:
+        try:
+            return self.client.count(collection_name=self.collection, exact=True).count
+        except Exception as exc:
+            raise StoreUnavailable(f"{self.url}: {exc}") from exc
+
+
+def _point_id(chunk_id: str) -> str:
+    """Qdrant takes a UUID or an unsigned integer, and a chunk id is 32 hex characters.
+
+    Laying the hyphens of a UUID into those characters is a rename, not a hash: the same
+    chunk id always gives the same point id, which is what makes a re-ingest replace the
+    point rather than add a second copy of the paragraph.
+    """
+    return f"{chunk_id[:8]}-{chunk_id[8:12]}-{chunk_id[12:16]}-{chunk_id[16:20]}-{chunk_id[20:32]}"
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    if len(a) != len(b):
+        raise StoreUnavailable(f"vector of {len(a)} searched against vectors of {len(b)}")
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    size = (sum(x * x for x in a) ** 0.5) * (sum(y * y for y in b) ** 0.5)
+    return dot / size if size else 0.0
