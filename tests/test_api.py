@@ -147,3 +147,55 @@ def test_importing_the_module_does_not_build_a_stack():
     import cold_start.api as api
 
     assert not hasattr(api, "app") or callable(api.create_app)
+
+
+class TestDegraded:
+    """A stack running on the fallback embedder must say so everywhere it answers.
+
+    The point is not that it refuses. It answers. The point is that nobody can read an
+    answer without also reading why it is probably wrong.
+    """
+
+    WARN = "Running on the fallback hash embedder"
+
+    @pytest.fixture
+    def client(self):
+        stack = fake_stack()
+        stack.degraded = (
+            "Running on the fallback hash embedder, which is not an embedding model: "
+            "retrieval is close to random. Gave up waiting."
+        )
+        client = TestClient(create_app(stack))
+        client.post("/ingest")
+        return client
+
+    def test_healthz_still_reports_ready(self, client):
+        """It is up and it answers. Refusing traffic would be a different bug."""
+        body = client.get("/healthz").json()
+        assert body["ready"] is True
+
+    def test_healthz_reports_the_degradation(self, client):
+        assert self.WARN in client.get("/healthz").json()["degraded"]
+
+    def test_ask_carries_the_warning(self, client):
+        body = client.post("/ask", json={"question": "how do I index a folder?"}).json()
+        assert self.WARN in body["warning"]
+        assert body["answer"], "still answers"
+
+    def test_search_carries_the_warning(self, client):
+        assert self.WARN in client.get("/search", params={"q": "indexing"}).json()["warning"]
+
+    def test_an_empty_index_still_carries_the_warning(self):
+        stack = fake_stack()
+        stack.degraded = "Running on the fallback hash embedder, nothing indexed either."
+        client = TestClient(create_app(stack))
+        body = client.post("/ask", json={"question": "anything?"}).json()
+        assert "fallback hash embedder" in body["warning"]
+
+    def test_a_healthy_stack_mentions_it_nowhere(self):
+        """No warning key at all, rather than a null one that a caller has to read."""
+        client = TestClient(create_app(fake_stack(Settings(corpus="corpus"))))
+        client.post("/ingest")
+        assert "degraded" not in client.get("/healthz").json()
+        assert "warning" not in client.get("/search", params={"q": "indexing"}).json()
+        assert "warning" not in client.post("/ask", json={"question": "indexing?"}).json()
