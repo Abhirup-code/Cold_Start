@@ -1,0 +1,23 @@
+# Everything the image does not need. This is not tidiness: the build context is sent
+# to the daemon in full before any layer is built, so .venv alone is 200 MB over the
+# wire on every build, and .git grows forever.
+.git
+.github
+.venv
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+__pycache__
+*.py[cod]
+*.egg-info
+dist
+build
+tests
+docs
+scripts
+compose.yaml
+Dockerfile
+.dockerignore
+.gitignore
+requirements-dev.txt
