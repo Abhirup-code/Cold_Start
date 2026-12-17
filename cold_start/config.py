@@ -30,6 +30,10 @@ class Settings:
     # fresh machine is useful in seconds rather than minutes. It finds only near-identical
     # text, so it is a way to prove the wiring, not a way to answer questions.
     allow_hash_fallback: bool = True
+    # Index the bundled corpus on start-up. The project's claim is that one command
+    # gives you something you can ask questions of, and an empty index does not. It is
+    # cheap on a restart because chunks already stored are not embedded again.
+    auto_ingest: bool = True
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Settings:
@@ -43,6 +47,7 @@ class Settings:
             corpus=source.get("CORPUS", cls.corpus),
             top_k=_positive(source.get("TOP_K"), cls.top_k, "TOP_K"),
             allow_hash_fallback=_flag(source.get("ALLOW_HASH_FALLBACK"), cls.allow_hash_fallback),
+            auto_ingest=_flag(source.get("AUTO_INGEST"), cls.auto_ingest),
         )
 
 

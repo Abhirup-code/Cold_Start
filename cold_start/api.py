@@ -13,6 +13,7 @@ model in the way.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -31,6 +32,8 @@ from cold_start.providers import (
 )
 from cold_start.startup import Choice, select_embedder
 from cold_start.store import MemoryStore, QdrantStore, StoreUnavailable, VectorStore
+
+log = logging.getLogger("cold_start.api")
 
 PROMPT = """\
 Answer the question using only the extracts below. If they do not contain the answer,
@@ -124,10 +127,33 @@ def current(request: Request) -> Stack:
     return request.app.state.stack
 
 
-def create_app(stack: Stack | None = None) -> FastAPI:
+def first_ingest(stack: Stack) -> None:
+    """Index the bundled corpus once, at start-up, if it is not indexed already.
+
+    Failures here are logged and swallowed on purpose. An unreachable store or a model
+    that is still pulling must not stop the app from starting: /healthz reports the
+    store, /ingest can be called by hand, and a container that refuses to boot because
+    a dependency was slow is harder to debug than one that comes up and says what is
+    wrong. A corpus folder that is not there is the same: say so, carry on.
+    """
+    try:
+        report = ingest(read_folder(stack.settings.corpus), stack.embedder, stack.store)
+    except FileNotFoundError as exc:
+        log.warning("no corpus to index: %s", exc)
+    except (ModelUnavailable, StoreUnavailable) as exc:
+        log.warning("could not index at start-up, /ingest still works: %s", exc)
+    else:
+        log.info("indexed %s", report)
+
+
+def create_app(stack: Stack | None = None, auto_ingest: bool | None = None) -> FastAPI:
     stack = stack or build_stack(Settings.from_env())
     app = FastAPI(title="Cold Start", version="0.1.0")
     app.state.stack = stack
+
+    wanted = stack.settings.auto_ingest if auto_ingest is None else auto_ingest
+    if wanted:
+        first_ingest(stack)
 
     @app.get("/healthz")
     def healthz(stack: Annotated[Stack, Depends(current)]) -> dict:

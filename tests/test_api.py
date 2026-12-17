@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -18,7 +20,9 @@ def stack():
 
 @pytest.fixture
 def client(stack):
-    return TestClient(create_app(stack))
+    """Empty to begin with. Most tests here are about one endpoint's behaviour, and
+    start-up indexing is its own subject, tested in TestAutoIngest."""
+    return TestClient(create_app(stack, auto_ingest=False))
 
 
 @pytest.fixture
@@ -66,7 +70,7 @@ class TestIngest:
 
     def test_a_missing_corpus_is_404(self, stack):
         stack.settings = Settings(corpus="no/such/folder")
-        response = TestClient(create_app(stack)).post("/ingest")
+        response = TestClient(create_app(stack, auto_ingest=False)).post("/ingest")
         assert response.status_code == 404
 
     def test_a_model_that_is_still_downloading_is_503(self, client, stack, monkeypatch):
@@ -165,7 +169,7 @@ class TestDegraded:
             "Running on the fallback hash embedder, which is not an embedding model: "
             "retrieval is close to random. Gave up waiting."
         )
-        client = TestClient(create_app(stack))
+        client = TestClient(create_app(stack, auto_ingest=False))
         client.post("/ingest")
         return client
 
@@ -188,14 +192,79 @@ class TestDegraded:
     def test_an_empty_index_still_carries_the_warning(self):
         stack = fake_stack()
         stack.degraded = "Running on the fallback hash embedder, nothing indexed either."
-        client = TestClient(create_app(stack))
+        client = TestClient(create_app(stack, auto_ingest=False))
         body = client.post("/ask", json={"question": "anything?"}).json()
         assert "fallback hash embedder" in body["warning"]
 
     def test_a_healthy_stack_mentions_it_nowhere(self):
         """No warning key at all, rather than a null one that a caller has to read."""
-        client = TestClient(create_app(fake_stack(Settings(corpus="corpus"))))
+        client = TestClient(create_app(fake_stack(Settings(corpus="corpus")), auto_ingest=False))
         client.post("/ingest")
         assert "degraded" not in client.get("/healthz").json()
         assert "warning" not in client.get("/search", params={"q": "indexing"}).json()
         assert "warning" not in client.post("/ask", json={"question": "indexing?"}).json()
+
+
+class TestAutoIngest:
+    """`up` should leave you something to ask questions of. An empty index means the
+    first thing anyone tries returns nothing and the project looks broken."""
+
+    def test_the_corpus_is_indexed_before_the_first_request(self, stack):
+        client = TestClient(create_app(stack))
+        assert client.get("/healthz").json()["chunks"] > 0
+
+    def test_a_question_can_be_asked_straight_away(self, stack):
+        client = TestClient(create_app(stack))
+        body = client.post("/ask", json={"question": "how do I index a folder?"}).json()
+        assert body["sources"], "nothing retrieved on a fresh start"
+
+    def test_it_can_be_turned_off(self, stack):
+        client = TestClient(create_app(stack, auto_ingest=False))
+        assert client.get("/healthz").json()["chunks"] == 0
+
+    def test_the_setting_decides_when_the_argument_does_not(self):
+        off = fake_stack(Settings(corpus="corpus", auto_ingest=False))
+        assert TestClient(create_app(off)).get("/healthz").json()["chunks"] == 0
+
+    def test_the_argument_wins_over_the_setting(self):
+        """So a test, or a one-off container, can override the deployment's choice."""
+        off = fake_stack(Settings(corpus="corpus", auto_ingest=False))
+        assert TestClient(create_app(off, auto_ingest=True)).get("/healthz").json()["chunks"] > 0
+
+    def test_a_restart_does_not_embed_the_corpus_again(self, stack):
+        """Start-up indexing would be a bad trade if every restart paid for it."""
+        TestClient(create_app(stack))
+        before = stack.store.count()
+        TestClient(create_app(stack))
+        assert stack.store.count() == before
+
+
+class TestStartupFailuresDoNotStopTheApp:
+    """A dependency that is slow must not produce a container that refuses to boot.
+    That is harder to debug than one that starts and says what is wrong."""
+
+    def test_a_missing_corpus_only_warns(self, caplog):
+        stack = fake_stack(Settings(corpus="no/such/folder"))
+        with caplog.at_level(logging.WARNING, logger="cold_start.api"):
+            client = TestClient(create_app(stack))
+        assert client.get("/healthz").json()["ready"] is True
+        assert "no corpus" in caplog.text
+
+    def test_a_model_still_pulling_only_warns(self, stack, caplog, monkeypatch):
+        def refuse(texts):
+            raise ModelUnavailable("still pulling weights")
+
+        monkeypatch.setattr(stack.embedder, "embed", refuse)
+        with caplog.at_level(logging.WARNING, logger="cold_start.api"):
+            client = TestClient(create_app(stack))
+        assert client.get("/healthz").json()["ready"] is True
+        assert "/ingest still works" in caplog.text
+
+    def test_an_unreachable_store_only_warns(self, stack, caplog, monkeypatch):
+        def refuse(dim):
+            raise StoreUnavailable("connection refused")
+
+        monkeypatch.setattr(stack.store, "ensure", refuse)
+        with caplog.at_level(logging.WARNING, logger="cold_start.api"):
+            TestClient(create_app(stack))
+        assert "connection refused" in caplog.text
