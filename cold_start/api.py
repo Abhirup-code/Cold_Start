@@ -92,6 +92,7 @@ def build_stack(settings: Settings, choice: Choice | None = None) -> Stack:
         settings.ollama_url,
         settings.embed_model,
         allow_fallback=settings.allow_hash_fallback,
+        wait_s=settings.pull_wait_s,
     )
     return Stack(
         settings=settings,

@@ -107,3 +107,35 @@ def test_the_unverified_tag_is_marked_as_unverified():
     text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     assert "UNVERIFIED TAG" in text
     assert "manifest unknown" in text, "say what the failure looks like"
+
+
+class TestCIOverride:
+    """The smoke test runs without Ollama. That is a deliberate narrowing of what CI
+    proves, and the narrowing has to stay visible or somebody will read a green tick as
+    meaning the answers were checked."""
+
+    OVERRIDE = yaml.safe_load((ROOT / "compose.ci.yaml").read_text(encoding="utf-8"))
+    TEXT = (ROOT / "compose.ci.yaml").read_text(encoding="utf-8")
+
+    def test_it_drops_the_ollama_dependency(self):
+        """Naming services on the command line is not enough: depends_on pulls Ollama
+        in regardless, which is the entire thing being avoided."""
+        assert set(self.OVERRIDE["services"]["app"]["depends_on"]) == {"qdrant"}
+
+    def test_it_still_waits_for_qdrant(self):
+        """Qdrant is real in CI, so the race it prevents is real too."""
+        waits = self.OVERRIDE["services"]["app"]["depends_on"]["qdrant"]
+        assert waits["condition"] == "service_healthy"
+
+    def test_it_does_not_wait_for_a_model_that_is_never_coming(self):
+        assert self.OVERRIDE["services"]["app"]["environment"]["PULL_WAIT_S"] == "0"
+
+    def test_it_says_what_the_smoke_test_does_not_prove(self):
+        assert "does not prove" in self.TEXT
+        assert "measure.sh" in self.TEXT, "point at the thing that does check it"
+
+    def test_it_overrides_rather_than_redefining_the_stack(self):
+        """A second full copy of the stack would drift from the first one silently."""
+        assert set(self.OVERRIDE["services"]) == {"app"}
+        assert "image" not in self.OVERRIDE["services"]["app"]
+        assert "volumes" not in self.OVERRIDE

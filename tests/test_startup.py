@@ -192,9 +192,8 @@ def test_the_app_passes_the_setting_through(monkeypatch, clock):
     from cold_start.config import Settings
 
     _never(monkeypatch)
-    monkeypatch.setattr("cold_start.startup.PULL_WAIT_S", 0.0)
     with pytest.raises(EmbedderUnavailable):
-        build_stack(Settings(corpus="corpus", allow_hash_fallback=False))
+        build_stack(Settings(corpus="corpus", allow_hash_fallback=False, pull_wait_s=0))
 
 
 def test_the_wait_is_read_at_call_time_not_at_import_time(monkeypatch, clock):
@@ -202,7 +201,16 @@ def test_the_wait_is_read_at_call_time_not_at_import_time(monkeypatch, clock):
     defaults, overriding PULL_WAIT_S in a deployment, or patching it in a test, would
     be ignored and the call would wait the original three minutes."""
     _never(monkeypatch)
-    monkeypatch.setattr("cold_start.startup.PULL_WAIT_S", 0.0)
+    monkeypatch.setattr("cold_start.config.PULL_WAIT_S", 0.0)
     got = select_embedder("http://o", "m", sleep=clock.sleep, now=clock.now)
     assert got.degraded is True
     assert clock.slept == []
+
+
+def test_the_default_wait_has_one_source_of_truth():
+    """It was a default argument here and a field default in Settings. Overriding one
+    did nothing, and a test that patched the other waited the full three minutes."""
+    from cold_start import config
+
+    assert config.Settings().pull_wait_s == config.PULL_WAIT_S
+    assert not hasattr(__import__("cold_start.startup", fromlist=["x"]), "PULL_WAIT_S")

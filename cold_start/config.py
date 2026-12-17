@@ -10,6 +10,16 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+#: How long start-up waits for the embedding model to finish downloading before giving
+#: up and running degraded. Lives here, with the other defaults, so there is one source
+#: of truth: when this was also a default argument in startup.py, overriding one of them
+#: silently had no effect and a test that patched the other sat waiting three minutes.
+PULL_WAIT_S = 180.0
+
+#: Gap between probes while waiting. Short enough to start promptly once the pull lands,
+#: long enough not to hammer a server that is busy downloading.
+PROBE_EVERY_S = 2.0
+
 # Small, fast, and it fits in a laptop's memory alongside the chat model. Pinned by tag
 # rather than left floating, because "the embedding model changed under us" shows up as
 # search quietly getting worse rather than as anything breaking.
@@ -34,6 +44,11 @@ class Settings:
     # gives you something you can ask questions of, and an empty index does not. It is
     # cheap on a restart because chunks already stored are not embedded again.
     auto_ingest: bool = True
+    # How long start-up waits for the embedding model to finish downloading before
+    # giving up and running degraded. Configurable because the right answer differs by
+    # an order of magnitude: minutes on a laptop pulling weights for the first time,
+    # zero in CI where nothing is going to arrive and waiting is pure dead time.
+    pull_wait_s: float = PULL_WAIT_S
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Settings:
@@ -48,6 +63,7 @@ class Settings:
             top_k=_positive(source.get("TOP_K"), cls.top_k, "TOP_K"),
             allow_hash_fallback=_flag(source.get("ALLOW_HASH_FALLBACK"), cls.allow_hash_fallback),
             auto_ingest=_flag(source.get("AUTO_INGEST"), cls.auto_ingest),
+            pull_wait_s=_seconds(source.get("PULL_WAIT_S"), cls.pull_wait_s, "PULL_WAIT_S"),
         )
 
 
@@ -72,3 +88,20 @@ def _flag(raw: str | None, fallback: bool) -> bool:
     if raw is None or raw == "":
         return fallback
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _seconds(raw: str | None, fallback: float, name: str) -> float:
+    """A duration from the environment, or a clear complaint.
+
+    Zero is allowed and meaningful: probe once, do not wait. Negative is not, because it
+    is always a mistake and silently treating it as zero hides the mistake.
+    """
+    if raw is None or raw == "":
+        return fallback
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {raw!r}") from None
+    if value < 0:
+        raise ValueError(f"{name} must not be negative, got {value}")
+    return value

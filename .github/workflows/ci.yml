@@ -28,6 +28,14 @@ jobs:
       # The containers are exercised by the compose job, not by unit tests pretending to be one.
       - run: pytest -q
 
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      # The scripts decide what the README is allowed to claim, so they are linted like
+      # the Python is. shellcheck ships on the runner.
+      - run: shellcheck -x scripts/*.sh
+
   image:
     runs-on: ubuntu-latest
     steps:
@@ -39,3 +47,66 @@ jobs:
       - run: ./scripts/image-size.sh
         env:
           IMAGE: cold-start:local
+
+  compose:
+    # The only job that runs the thing the README describes. Everything above tests
+    # pieces; this tests the claim. A stack whose unit tests pass and whose `up` does
+    # not work is a project that wastes a stranger's evening.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      # compose.ci.yaml says why Ollama is left out and what that does and does not
+      # prove. Naming the services is not enough on its own: depends_on would pull
+      # Ollama in regardless, so the override drops that edge.
+      - name: Bring up the app and Qdrant
+        run: |
+          docker compose -f compose.yaml -f compose.ci.yaml up -d --wait --build qdrant app
+
+      - name: It is up and talking to the store
+        run: |
+          set -euo pipefail
+          body=$(curl -fsS --retry 10 --retry-delay 2 --retry-all-errors http://localhost:8000/healthz)
+          echo "$body"
+          python3 -c "
+          import json, sys
+          health = json.loads(sys.argv[1])
+          assert health['ready'] is True, health
+          assert health['chunks'] > 0, f'start-up indexing did nothing: {health}'
+          assert 'degraded' in health, 'expected the fallback embedder to be reported'
+          " "$body"
+
+      - name: A question comes back with sources
+        run: |
+          set -euo pipefail
+          body=$(curl -fsS -X POST http://localhost:8000/ask \
+            -H 'content-type: application/json' \
+            -d '{"question": "How do I index a folder?"}')
+          echo "$body"
+          python3 -c "
+          import json, sys
+          answer = json.loads(sys.argv[1])
+          assert answer['sources'], 'retrieval found nothing'
+          assert answer['answer'].strip(), 'empty answer'
+          assert 'warning' in answer, 'degraded stack answered without saying so'
+          " "$body"
+
+      - name: Indexing twice does not re-embed
+        run: |
+          set -euo pipefail
+          body=$(curl -fsS -X POST http://localhost:8000/ingest)
+          echo "$body"
+          python3 -c "
+          import json, sys
+          report = json.loads(sys.argv[1])
+          assert report['chunks'] == 0, f're-embedded an unchanged corpus: {report}'
+          " "$body"
+
+      - name: What went wrong
+        if: failure()
+        run: docker compose -f compose.yaml -f compose.ci.yaml logs --no-color
+
+      - name: Stop
+        if: always()
+        run: docker compose -f compose.yaml -f compose.ci.yaml down -v --remove-orphans

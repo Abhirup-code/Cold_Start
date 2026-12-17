@@ -21,18 +21,10 @@ import logging
 import time
 from dataclasses import dataclass
 
+from cold_start import config
 from cold_start.providers import Embedder, HashEmbedder, ModelUnavailable, OllamaEmbedder
 
 log = logging.getLogger("cold_start.startup")
-
-#: How long to wait for a model pull before giving up and running degraded. A first pull
-#: of nomic-embed-text is a few hundred megabytes, so this is generous on a slow line and
-#: still bounded: the app comes up either way.
-PULL_WAIT_S = 180.0
-
-#: Gap between probes. Short enough to start promptly once the pull lands, long enough
-#: not to hammer a server that is busy downloading.
-PROBE_EVERY_S = 2.0
 
 
 class EmbedderUnavailable(RuntimeError):
@@ -91,8 +83,8 @@ def select_embedder(
     # Resolved here rather than as default arguments: a default is bound when the
     # function is defined, so a deployment that overrides PULL_WAIT_S, or a test that
     # patches it, would be silently ignored and wait the original three minutes.
-    wait_s = PULL_WAIT_S if wait_s is None else wait_s
-    every_s = PROBE_EVERY_S if every_s is None else every_s
+    wait_s = config.PULL_WAIT_S if wait_s is None else wait_s
+    every_s = config.PROBE_EVERY_S if every_s is None else every_s
 
     real = OllamaEmbedder(url, model)
     deadline = now() + wait_s

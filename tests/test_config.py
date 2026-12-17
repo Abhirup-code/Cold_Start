@@ -74,3 +74,24 @@ def test_settings_are_frozen():
 
     with pytest.raises(FrozenInstanceError):
         Settings().top_k = 10
+
+
+class TestPullWait:
+    def test_it_defaults_to_minutes_for_a_first_pull(self):
+        assert Settings.from_env({}).pull_wait_s == 180.0
+
+    def test_zero_is_allowed_and_means_probe_once(self):
+        """CI sets this. Nothing is going to arrive there and waiting is dead time."""
+        assert Settings.from_env({"PULL_WAIT_S": "0"}).pull_wait_s == 0.0
+
+    def test_an_empty_value_falls_back_rather_than_erroring(self):
+        assert Settings.from_env({"PULL_WAIT_S": ""}).pull_wait_s == 180.0
+
+    def test_nonsense_is_refused_loudly(self):
+        with pytest.raises(ValueError, match="PULL_WAIT_S"):
+            Settings.from_env({"PULL_WAIT_S": "soon"})
+
+    def test_negative_is_refused_rather_than_treated_as_zero(self):
+        """It is always a mistake, and quietly clamping it hides the mistake."""
+        with pytest.raises(ValueError, match="must not be negative"):
+            Settings.from_env({"PULL_WAIT_S": "-5"})

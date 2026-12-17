@@ -1,0 +1,29 @@
+# Overrides for the smoke test in CI. Used as:
+#
+#   docker compose -f compose.yaml -f compose.ci.yaml up -d --wait --build qdrant app
+#
+# Ollama is left out on purpose. A GitHub runner has no GPU and pulling model weights
+# would add gigabytes and several minutes to every pull request, for an answer whose
+# quality the smoke test is not judging anyway.
+#
+# So the app runs against a real Qdrant with the hash embedder, which is the degraded
+# mode it already knows how to report. That proves the image runs, the app reaches
+# Qdrant over the compose network, start-up indexing works, retrieval returns rows, and
+# the degraded warning is present on every answer. It does not prove the answers are
+# good, and nothing here should be read as claiming otherwise: scripts/measure.sh
+# exercises the real path, and a person runs it on a machine that has the models.
+
+services:
+  app:
+    # Without this the ollama dependency pulls the service in regardless of which
+    # services are named on the command line, which is the whole thing being avoided.
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      # Nothing is going to answer here, so waiting is dead time. Zero still probes
+      # once, so a reachable model would be found and used.
+      PULL_WAIT_S: "0"
+      ALLOW_HASH_FALLBACK: "true"
+      CORPUS: /app/corpus
