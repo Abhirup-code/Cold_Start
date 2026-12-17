@@ -39,6 +39,16 @@ class VectorStore(Protocol):
     def count(self) -> int:
         """How many chunks are stored."""
 
+    def known(self, chunk_ids: list[str]) -> set[str]:
+        """Which of these ids are already stored.
+
+        Chunk ids are content hashes, so an unchanged document produces the ids it
+        produced last time and an upsert would just overwrite identical rows. The point
+        of asking is not correctness, it is the embedding call: that is the slow,
+        expensive step, and re-embedding a corpus that has not changed is the single
+        biggest waste in a restart.
+        """
+
 
 class StoreUnavailable(RuntimeError):
     """Raised when the vector database is not there or will not answer."""
@@ -72,6 +82,9 @@ class MemoryStore:
 
     def count(self) -> int:
         return len(self.chunks)
+
+    def known(self, chunk_ids: list[str]) -> set[str]:
+        return {cid for cid in chunk_ids if cid in self.chunks}
 
 
 class QdrantStore:
@@ -136,6 +149,31 @@ class QdrantStore:
         except Exception as exc:
             raise StoreUnavailable(f"{self.url}: {exc}") from exc
         return len(points)
+
+    def known(self, chunk_ids: list[str]) -> set[str]:
+        if not chunk_ids:
+            return set()
+        try:
+            # Ask by point id rather than scrolling the collection: one small request
+            # whether the store holds ten chunks or a million.
+            found = self.client.retrieve(
+                collection_name=self.collection,
+                ids=[_point_id(cid) for cid in chunk_ids],
+                with_payload=["chunk_id"],
+                with_vectors=False,
+            )
+        except Exception as exc:
+            # A collection that is not there yet is the normal first-run case: nothing
+            # is known. Anything else means the store cannot be reached.
+            text = str(exc).lower()
+            if "not found" in text or "doesn't exist" in text or "does not exist" in text:
+                return set()
+            raise StoreUnavailable(f"{self.url}: {exc}") from exc
+        return {
+            point.payload["chunk_id"]
+            for point in found
+            if point.payload and "chunk_id" in point.payload
+        }
 
     def search(self, vector: list[float], limit: int) -> list[Hit]:
         try:

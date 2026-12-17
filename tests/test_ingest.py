@@ -184,3 +184,84 @@ class TestReport:
 
     def test_skipped_documents_are_mentioned(self):
         assert str(Report(3, 12, ["a.md"])) == "12 chunks from 3 documents, 1 skipped"
+
+
+class CountingEmbedder:
+    """A HashEmbedder that remembers how much work it was asked to do."""
+
+    name = "counting"
+
+    def __init__(self) -> None:
+        from cold_start.providers import HashEmbedder
+
+        self.inner = HashEmbedder()
+        self.texts = 0
+        self.calls = 0
+
+    @property
+    def dim(self) -> int:
+        return self.inner.dim
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
+        self.texts += len(texts)
+        return self.inner.embed(texts)
+
+
+class TestItDoesNotEmbedTwice:
+    """Embedding is the slow, expensive step. A restart on an unchanged corpus should
+    cost nothing, and the ids are content hashes, so it safely can."""
+
+    def test_a_second_run_embeds_nothing(self):
+        store, embedder = MemoryStore(), CountingEmbedder()
+        first = ingest(read_folder("corpus"), embedder, store)
+        after_first = embedder.texts
+        assert after_first > 0
+
+        second = ingest(read_folder("corpus"), embedder, store)
+        assert embedder.texts == after_first, "re-embedded an unchanged corpus"
+        assert second.chunks == 0
+        assert second.reused == first.chunks
+
+    def test_the_store_still_holds_everything_after_a_second_run(self):
+        store, embedder = MemoryStore(), CountingEmbedder()
+        first = ingest(read_folder("corpus"), embedder, store)
+        ingest(read_folder("corpus"), embedder, store)
+        assert store.count() == first.chunks
+
+    def test_a_changed_document_is_embedded_again(self):
+        """Editing text changes its hash, so the new chunk is not known."""
+        store, embedder = MemoryStore(), CountingEmbedder()
+        ingest([("a.md", "# One\n\nOriginal body text here.")], embedder, store)
+        before = embedder.texts
+        ingest([("a.md", "# One\n\nRewritten body text here.")], embedder, store)
+        assert embedder.texts > before
+
+    def test_a_new_document_alongside_old_ones_embeds_only_itself(self):
+        store, embedder = MemoryStore(), CountingEmbedder()
+        docs = [("a.md", "# A\n\nBody of A."), ("b.md", "# B\n\nBody of B.")]
+        ingest(docs, embedder, store)
+        before = embedder.texts
+        report = ingest([*docs, ("c.md", "# C\n\nBody of C.")], embedder, store)
+        assert embedder.texts == before + 1, "should embed c.md and nothing else"
+        assert report.reused == 2
+
+    def test_reindex_embeds_everything_again(self):
+        """What you want after changing the embedding model: the ids are unchanged and
+        the vectors are now wrong."""
+        store, embedder = MemoryStore(), CountingEmbedder()
+        ingest(read_folder("corpus"), embedder, store)
+        before = embedder.texts
+        report = ingest(read_folder("corpus"), embedder, store, reindex=True)
+        assert embedder.texts == before * 2
+        assert report.reused == 0
+        assert report.chunks > 0
+
+    def test_the_report_says_what_was_reused(self):
+        store, embedder = MemoryStore(), CountingEmbedder()
+        ingest(read_folder("corpus"), embedder, store)
+        assert "already indexed" in str(ingest(read_folder("corpus"), embedder, store))
+
+    def test_a_first_run_says_nothing_about_reuse(self):
+        store, embedder = MemoryStore(), CountingEmbedder()
+        assert "already indexed" not in str(ingest(read_folder("corpus"), embedder, store))

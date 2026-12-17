@@ -39,9 +39,14 @@ class Report:
     documents: int
     chunks: int
     skipped: list[str]
+    #: Chunks already in the store, so not embedded again. On an unchanged corpus this
+    #: is every chunk and the restart costs nothing.
+    reused: int = 0
 
     def __str__(self) -> str:
         line = f"{self.chunks} chunks from {self.documents} documents"
+        if self.reused:
+            line = f"{line}, {self.reused} already indexed"
         return f"{line}, {len(self.skipped)} skipped" if self.skipped else line
 
 
@@ -97,8 +102,16 @@ def ingest(
     embedder: Embedder,
     store: VectorStore,
     batch: int = BATCH,
+    reindex: bool = False,
 ) -> Report:
-    """Chunk, embed and store. Returns what it did."""
+    """Chunk, embed and store. Returns what it did.
+
+    By default chunks already in the store are not embedded again. Ids are content
+    hashes, so this is safe: a chunk whose id is present has the same text it had, and
+    editing a document changes its ids. Pass reindex to embed everything regardless,
+    which is what you want after changing the embedding model, since the vectors are
+    then wrong while the ids are unchanged.
+    """
     store.ensure(embedder.dim)
     chunks: list[Chunk] = []
     seen = 0
@@ -110,6 +123,14 @@ def ingest(
             skipped.append(source)
             continue
         chunks.extend(found)
+
+    reused = 0
+    if not reindex and chunks:
+        have = store.known([c.id for c in chunks])
+        if have:
+            reused = len(have)
+            chunks = [c for c in chunks if c.id not in have]
+
     stored = 0
     for start in range(0, len(chunks), batch):
         window = chunks[start : start + batch]
@@ -120,4 +141,4 @@ def ingest(
             # whichever pages happened to come first. Let it fail and be run again.
             raise
         stored += store.upsert(window, vectors)
-    return Report(documents=seen, chunks=stored, skipped=skipped)
+    return Report(documents=seen, chunks=stored, skipped=skipped, reused=reused)

@@ -141,3 +141,16 @@ class TestQdrantStore:
 
     def test_storing_nothing_does_not_call_qdrant_at_all(self):
         assert QdrantStore("http://127.0.0.1:1", "docs").upsert([], []) == 0
+
+
+class TestKnown:
+    def test_an_empty_question_asks_the_store_nothing(self):
+        assert MemoryStore().known([]) == set()
+
+    def test_it_reports_only_what_is_there(self, store):
+        ids = [c.id for c in fill(store, ["one", "two", "three"])]
+        assert store.known(ids) == set(ids)
+        assert store.known([*ids, "absent"]) == set(ids)
+
+    def test_an_empty_store_knows_nothing(self, store):
+        assert store.known([f"{n:032x}" for n in range(3)]) == set()
