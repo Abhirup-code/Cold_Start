@@ -1,0 +1,76 @@
+# docker compose up
+#
+# Three services. The ordering between them is the interesting part: `up` returning
+# should mean the stack can answer a question, not that three processes have started.
+# depends_on with service_healthy is what makes those the same thing, and it is only
+# worth anything if each health check asks the service to do its actual job.
+
+name: cold-start
+
+services:
+  app:
+    build:
+      context: .
+      # Named so a rebuild of the runtime stage does not rebuild the toolchain layer.
+      target: runtime
+    image: cold-start:local
+    ports:
+      - "8000:8000"
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      OLLAMA_URL: http://ollama:11434
+      CORPUS: /app/corpus
+    volumes:
+      # Read-only: the app has no business writing to the documents it indexes, and
+      # mounting it rw means a bug can quietly edit the source of its own answers.
+      - ./corpus:/app/corpus:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+
+  qdrant:
+    # Pinned. An unpinned vector database is a storage format that can change under an
+    # existing volume between one `up` and the next. v1.20.3 is the current release and
+    # carries security fixes the 1.16 line does not.
+    image: qdrant/qdrant:v1.20.3
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      # Qdrant's image has no curl and no wget, so the check has to be something the
+      # image genuinely has. Bash's /dev/tcp is a shell builtin, not a program.
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6333' 2>/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  ollama:
+    # UNVERIFIED TAG. I could not reach the official registry from where this was
+    # written, so this version comes from release notes rather than from the tag list,
+    # and Ollama has shipped GitHub releases without a matching Docker Hub tag before.
+    # If `up` fails with "manifest unknown", that is this line. Check with:
+    #   docker run --rm quay.io/skopeo/stable list-tags docker://ollama/ollama | less
+    # or just read https://hub.docker.com/r/ollama/ollama/tags and set the newest.
+    image: ollama/ollama:0.35.1
+    volumes:
+      # The whole reason a second start is fast. Without this the models are pulled
+      # again on every up, which is about two gigabytes over the wire.
+      - ollama-models:/root/.ollama
+    healthcheck:
+      # Ready here means the server answers, not that any model has downloaded. The app
+      # handles the gap: it reports which embedder it is using and falls back to the
+      # hash one until the real model exists.
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  qdrant-data:
+  ollama-models:

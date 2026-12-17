@@ -1,5 +1,6 @@
 -r requirements.txt
 pytest==9.2.0
+pyyaml==6.0.5
 pytest-cov==7.1.0
 ruff==0.17.7
 # starlette's TestClient asks for httpx2 and warns if it is missing, and the suite
