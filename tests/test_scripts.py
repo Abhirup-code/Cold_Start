@@ -60,3 +60,64 @@ class TestImageSize:
     def test_the_budget_is_marked_as_unmeasured_until_somebody_builds_it(self):
         """A number nobody has seen must not read like a number somebody has."""
         assert "NOT MEASURED YET" in self.script.read_text(encoding="utf-8")
+
+
+class TestMeasure:
+    """The cold-start number is this project's one claim, and the easiest thing to
+    quote dishonestly. These are about the definition, not the plumbing."""
+
+    script = ROOT / "scripts" / "measure.sh"
+    text = (ROOT / "scripts" / "measure.sh").read_text(encoding="utf-8")
+
+    def test_a_bad_mode_is_refused_rather_than_guessed(self):
+        done = subprocess.run(
+            ["bash", str(self.script), "sideways"], capture_output=True, text=True
+        )
+        assert done.returncode == 2
+        assert "cold|warm" in done.stderr
+
+    def test_cold_removes_the_volumes_and_warm_does_not(self):
+        """Without this, a cold run measures a warm one and the number is meaningless."""
+        assert "down -v" in self.text
+        cold, warm = self.text.split('if [ "$MODE" = cold ]', 1)[1].split("else", 1)
+        assert "-v" in cold
+        assert "-v" not in warm.split("fi", 1)[0]
+
+    def test_the_finish_line_is_an_answer_with_a_source(self):
+        """Not compose reporting healthy. The stack is healthy before the index exists,
+        so stopping the clock there would quote a number nobody experiences."""
+        assert "/ask" in self.text
+        assert "sources" in self.text
+
+    def test_it_uses_a_clock_that_cannot_go_backwards(self):
+        """date +%s is whole seconds and lies if NTP steps the clock mid-run."""
+        assert "time.monotonic" in self.text
+        # The comment explains why date +%s is not used, so look for actual use.
+        code = [ln for ln in self.text.splitlines() if not ln.lstrip().startswith("#")]
+        assert not any("date +%s" in ln for ln in code)
+
+    def test_it_gives_up_rather_than_hanging(self):
+        assert "TIMEOUT_S" in self.text
+        assert "gave up after" in self.text
+
+    def test_giving_up_prints_something_to_debug_with(self):
+        assert "compose logs" in self.text
+        assert "healthz" in self.text
+
+    def test_a_degraded_answer_is_not_reported_as_a_cold_start(self):
+        """Answering on the fallback embedder is the time to a bad answer. Quoting it
+        as the cold-start time is the exact dishonesty this script exists to prevent."""
+        assert "degraded" in self.text
+        assert "exit 3" in self.text, "a degraded run must not exit 0"
+
+    def test_it_records_the_run_rather_than_only_printing_it(self):
+        """So the README can cite a measurement instead of a recollection."""
+        assert "measurements.txt" in self.text
+        assert "tee -a" in self.text
+
+    def test_it_records_what_it_ran_on(self):
+        assert "uname" in self.text
+        assert "date -u" in self.text
+
+    def test_it_checks_for_its_tools_before_starting_anything(self):
+        assert "command -v" in self.text

@@ -10,3 +10,4 @@ build/
 *.egg-info/
 # Measurements are committed on purpose; the scratch files they come from are not.
 scripts/*.raw
+measurements.txt
