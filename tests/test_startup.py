@@ -14,7 +14,7 @@ import logging
 import pytest
 
 from cold_start.providers import HashEmbedder, ModelUnavailable, OllamaEmbedder
-from cold_start.startup import Choice, select_embedder
+from cold_start.startup import Choice, EmbedderUnavailable, select_embedder
 
 
 class FakeClock:
@@ -138,3 +138,71 @@ def test_a_choice_is_frozen():
     choice = Choice(embedder=HashEmbedder(), degraded=True, reason="because")
     with pytest.raises(dataclasses.FrozenInstanceError):
         choice.degraded = False
+
+
+class TestFallbackCanBeRefused:
+    """ALLOW_HASH_FALLBACK=false means somebody would rather have no service than a
+    confidently wrong one. Overruling that with a hash embedder is the worst of both."""
+
+    def test_it_raises_instead_of_degrading(self, monkeypatch, clock):
+        _never(monkeypatch)
+        with pytest.raises(EmbedderUnavailable):
+            select_embedder(
+                "http://o", "m", allow_fallback=False, wait_s=0, sleep=clock.sleep, now=clock.now
+            )
+
+    def test_the_error_still_says_how_to_fix_it(self, monkeypatch, clock):
+        _never(monkeypatch)
+        with pytest.raises(EmbedderUnavailable, match="ollama pull m"):
+            select_embedder(
+                "http://o", "m", allow_fallback=False, wait_s=0, sleep=clock.sleep, now=clock.now
+            )
+
+    def test_it_still_waits_before_giving_up(self, monkeypatch, clock):
+        """Refusing to fall back is not a reason to refuse to wait for the pull."""
+        calls = _after(monkeypatch, 3)
+        got = select_embedder(
+            "http://o",
+            "m",
+            allow_fallback=False,
+            wait_s=60,
+            every_s=2,
+            sleep=clock.sleep,
+            now=clock.now,
+        )
+        assert got.degraded is False
+        assert calls["n"] == 3
+
+    def test_it_is_logged_at_error_level(self, monkeypatch, clock, caplog):
+        _never(monkeypatch)
+        with (
+            caplog.at_level(logging.INFO, logger="cold_start.startup"),
+            pytest.raises(EmbedderUnavailable),
+        ):
+            select_embedder(
+                "http://o", "m", allow_fallback=False, wait_s=0, sleep=clock.sleep, now=clock.now
+            )
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_the_app_passes_the_setting_through(monkeypatch, clock):
+    """The bug this guards: startup grew a flag and build_stack kept ignoring it, so
+    ALLOW_HASH_FALLBACK=false silently did nothing."""
+    from cold_start.api import build_stack
+    from cold_start.config import Settings
+
+    _never(monkeypatch)
+    monkeypatch.setattr("cold_start.startup.PULL_WAIT_S", 0.0)
+    with pytest.raises(EmbedderUnavailable):
+        build_stack(Settings(corpus="corpus", allow_hash_fallback=False))
+
+
+def test_the_wait_is_read_at_call_time_not_at_import_time(monkeypatch, clock):
+    """A default argument binds when the function is defined. Had these stayed
+    defaults, overriding PULL_WAIT_S in a deployment, or patching it in a test, would
+    be ignored and the call would wait the original three minutes."""
+    _never(monkeypatch)
+    monkeypatch.setattr("cold_start.startup.PULL_WAIT_S", 0.0)
+    got = select_embedder("http://o", "m", sleep=clock.sleep, now=clock.now)
+    assert got.degraded is True
+    assert clock.slept == []

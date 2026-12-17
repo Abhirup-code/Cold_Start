@@ -35,6 +35,15 @@ PULL_WAIT_S = 180.0
 PROBE_EVERY_S = 2.0
 
 
+class EmbedderUnavailable(RuntimeError):
+    """The real embedder never arrived and falling back was not allowed.
+
+    Raised at start-up, before the app serves anything, so the container exits and
+    restarts rather than sitting there answering badly. That is the right behaviour when
+    somebody has said explicitly that they would rather have no service than a wrong one.
+    """
+
+
 @dataclass(frozen=True)
 class Choice:
     """Which embedder the app got, and whether that is the one it wanted."""
@@ -67,12 +76,24 @@ def select_embedder(
     url: str,
     model: str,
     *,
-    wait_s: float = PULL_WAIT_S,
-    every_s: float = PROBE_EVERY_S,
+    allow_fallback: bool = True,
+    wait_s: float | None = None,
+    every_s: float | None = None,
     sleep=time.sleep,
     now=time.monotonic,
 ) -> Choice:
-    """Wait for the real embedder, and fall back loudly if it never arrives."""
+    """Wait for the real embedder, and fall back loudly if it never arrives.
+
+    With allow_fallback false it raises instead. Somebody who sets that has decided they
+    would rather have no service than a confidently wrong one, and quietly overruling
+    them with a hash embedder would be the worst of both.
+    """
+    # Resolved here rather than as default arguments: a default is bound when the
+    # function is defined, so a deployment that overrides PULL_WAIT_S, or a test that
+    # patches it, would be silently ignored and wait the original three minutes.
+    wait_s = PULL_WAIT_S if wait_s is None else wait_s
+    every_s = PROBE_EVERY_S if every_s is None else every_s
+
     real = OllamaEmbedder(url, model)
     deadline = now() + wait_s
     last = ""
@@ -98,5 +119,8 @@ def select_embedder(
         f"Gave up waiting {wait_s:.0f}s for {model} at {url}. Last error: {last}. "
         f"Pull it with: docker compose exec ollama ollama pull {model}"
     )
+    if not allow_fallback:
+        log.error("no embedder: %s", reason)
+        raise EmbedderUnavailable(reason)
     log.warning("DEGRADED: %s", reason)
     return Choice(embedder=HashEmbedder(), degraded=True, reason=reason)

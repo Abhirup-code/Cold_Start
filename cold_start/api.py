@@ -85,7 +85,11 @@ def build_stack(settings: Settings, choice: Choice | None = None) -> Stack:
     """The real stack. Choosing the embedder is the one step that waits on the network:
     on a first boot the weights are still downloading, and this blocks until they land
     or until it gives up and says why."""
-    choice = choice or select_embedder(settings.ollama_url, settings.embed_model)
+    choice = choice or select_embedder(
+        settings.ollama_url,
+        settings.embed_model,
+        allow_fallback=settings.allow_hash_fallback,
+    )
     return Stack(
         settings=settings,
         embedder=choice.embedder,
