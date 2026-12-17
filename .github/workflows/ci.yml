@@ -27,3 +27,15 @@ jobs:
       # Every test runs against the in-process fakes, so CI needs no Qdrant and no Ollama.
       # The containers are exercised by the compose job, not by unit tests pretending to be one.
       - run: pytest -q
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: docker build -t cold-start:local .
+      # The size is a thing that has to be argued for, not a thing that drifts. A
+      # README number decays the moment somebody adds a dependency and nobody notices
+      # until the image is 900 MB.
+      - run: ./scripts/image-size.sh
+        env:
+          IMAGE: cold-start:local
