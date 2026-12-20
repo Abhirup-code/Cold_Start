@@ -45,10 +45,11 @@ a measurement that happened. Run:
 ./scripts/measure.sh warm    # keeps them
 ```
 
-| | time |
+| | value |
 |---|---|
 | cold start, first ever run | not measured |
 | warm start, volumes kept | not measured |
+| resident memory, all three services | not measured |
 | image size | not measured; budget 300 MB |
 
 The script defines cold start as the time from before `docker compose up` to `/ask`

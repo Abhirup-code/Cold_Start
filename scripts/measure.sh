@@ -86,6 +86,28 @@ sys.exit(0 if body.get('sources') else 1)
   sleep 1
 done
 
+# docs/plan.md phase 5 asks for resident memory alongside the two times, and the script
+# only ever recorded the times. Memory is the number that decides whether this runs on a
+# laptop next to an IDE, which is the whole premise, so quoting start-up time without it
+# answers half the question.
+memory=$(docker compose ps -q 2>/dev/null | while read -r id; do
+  [ -n "$id" ] || continue
+  docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' "$id" 2>/dev/null
+done)
+total_mb=$(docker compose ps -q 2>/dev/null | while read -r id; do
+  [ -n "$id" ] || continue
+  docker stats --no-stream --format '{{.MemUsage}}' "$id" 2>/dev/null
+done | python3 -c "
+import re, sys
+units = {'B': 1 / 1048576, 'KiB': 1 / 1024, 'MiB': 1, 'GiB': 1024}
+total = 0.0
+for line in sys.stdin:
+    found = re.match(r'\s*([0-9.]+)\s*([KMG]i?B)', line)
+    if found:
+        total += float(found.group(1)) * units.get(found.group(2), 0)
+print(f'{total:.0f}')
+")
+
 total=$(python3 -c "print(f'{$answered - $started:.1f}')")
 to_up=$(python3 -c "print(f'{$up_at - $started:.1f}')")
 to_answer=$(python3 -c "print(f'{$answered - $up_at:.1f}')")
@@ -102,6 +124,8 @@ print('yes' if 'degraded' in json.load(sys.stdin) else 'no')
   echo "up to answer:  ${to_answer}s"
   echo "total:         ${total}s"
   echo "degraded:      $degraded"
+  echo "resident:      ${total_mb:-unknown} MB across all three services"
+  printf '%s\n' "$memory" | sed 's/^/  /'
   echo
 } | tee -a "$OUT"
 

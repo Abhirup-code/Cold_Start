@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -121,3 +123,61 @@ class TestMeasure:
 
     def test_it_checks_for_its_tools_before_starting_anything(self):
         assert "command -v" in self.text
+
+
+class TestMeasureRecordsMemory:
+    """docs/plan.md phase 5 asks for cold start, warm start and resident memory. The
+    script recorded the two times and nothing about memory, and memory is the number
+    that decides whether this runs on a laptop beside an IDE, which is the premise."""
+
+    text = (ROOT / "scripts" / "measure.sh").read_text(encoding="utf-8")
+
+    def test_it_measures_memory_at_all(self):
+        assert "docker stats" in self.text
+
+    def test_it_does_not_leave_the_containers_running_to_do_it(self):
+        assert "--no-stream" in self.text, "docker stats without --no-stream never returns"
+
+    def test_it_records_a_total_as_well_as_the_per_service_lines(self):
+        assert "resident:" in self.text
+        assert "across all three services" in self.text
+
+    def test_the_total_is_written_to_the_file_with_the_times(self):
+        block = self.text.split("} | tee -a", 1)[0]
+        assert "resident:" in block, "memory is printed outside the block that is recorded"
+
+    @pytest.mark.parametrize(
+        ("sample", "expected"),
+        [
+            ("142.3MiB / 7.67GiB\n", "142"),
+            ("1.21GiB / 7.67GiB\n", "1239"),
+            ("512KiB / 7.67GiB\n", "0"),
+            ("142.3MiB / 7.67GiB\n1.21GiB / 7.67GiB\n", "1381"),
+            # 142.3 + 1239.04 rounds once at the end, not per line.
+            ("142.3MiB / 7.67GiB\n1.21GiB / 7.67GiB\n512KiB / 7.67GiB\n", "1382"),
+            ("", "0"),
+            ("garbage\n", "0"),
+        ],
+    )
+    def test_the_unit_arithmetic(self, sample, expected):
+        """The parser lifted out of the script and run on docker stats shaped input,
+        since the script itself cannot run here without a daemon."""
+        code = textwrap.dedent("""
+            import re, sys
+            units = {"B": 1 / 1048576, "KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
+            total = 0.0
+            for line in sys.stdin:
+                found = re.match(r"\\s*([0-9.]+)\\s*([KMG]i?B)", line)
+                if found:
+                    total += float(found.group(1)) * units.get(found.group(2), 0)
+            print(f"{total:.0f}")
+        """)
+        done = subprocess.run(
+            [sys.executable, "-c", code], input=sample, capture_output=True, text=True, check=True
+        )
+        assert done.stdout.strip() == expected
+
+    def test_the_parser_in_the_script_matches_the_one_tested(self):
+        """So the test above cannot drift away from what the script actually runs."""
+        assert '"B": 1 / 1048576' in self.text or "'B': 1 / 1048576" in self.text
+        assert "KiB" in self.text and "GiB" in self.text
