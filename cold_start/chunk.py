@@ -89,14 +89,21 @@ def _cut(body: str, limit: int = MAX_CHARS, overlap: int = OVERLAP) -> list[str]
             pieces.append(body[start:].strip())
             break
         window = body[start : start + limit]
-        breaks = [m.start() for m in PARAGRAPH.finditer(window)]
-        cut = breaks[-1] if breaks else window.rfind(" ")
-        # A window with no break at all (one very long word) has to be cut mid-word, or
-        # the loop makes no progress and the function never returns.
-        if cut <= 0:
+        # The cut has to be past the overlap, or the next window starts before this one
+        # did and the loop crawls forward a character at a time. A section whose only
+        # paragraph break sits near its start used to do exactly that: the break was the
+        # last one that fit, the cut landed at 17 characters, start advanced by 1, and a
+        # 2,000 character section came out as 19 slivers of 17, 16, 15 characters instead
+        # of two chunks. Every one of them was a vector near nothing in particular.
+        floor = min(overlap + 1, limit)
+        breaks = [m.start() for m in PARAGRAPH.finditer(window) if m.start() > floor]
+        cut = breaks[-1] if breaks else window.rfind(" ", floor)
+        # No break and no space past the floor: one very long run of characters, which
+        # has to be cut mid-word or the function never returns.
+        if cut <= floor:
             cut = limit
         pieces.append(body[start : start + cut].strip())
-        start += max(cut - overlap, 1)
+        start += cut - overlap
     return [p for p in pieces if p]
 
 

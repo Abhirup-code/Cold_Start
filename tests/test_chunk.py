@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from cold_start.chunk import MAX_CHARS, MIN_CHARS, OVERLAP, chunk_id, split
+from cold_start.chunk import MAX_CHARS, MIN_CHARS, OVERLAP, _cut, chunk_id, split
 
 PAGE = """\
 Intro text before any heading at all, long enough that it is worth keeping on its own.
@@ -139,3 +139,50 @@ def test_closing_hashes_are_stripped_from_the_title():
 def test_the_overlap_is_smaller_than_the_limit():
     """Otherwise a cut moves backwards and the splitter never reaches the end."""
     assert 0 < OVERLAP < MAX_CHARS
+
+
+class TestCuttingMakesProgress:
+    """A cut has to land past the overlap, or the next window starts before this one did.
+
+    The break chosen is the last one that fits, so a section whose only paragraph break
+    sits near its start used to cut at 17 characters and advance by one: a 2,000 character
+    section came back as 19 slivers of 17, 16, 15 characters, each a vector near nothing.
+    """
+
+    def test_a_break_near_the_start_does_not_shred_the_section(self):
+        body = "Short intro here.\n\n" + ("word " * 400)
+        pieces = _cut(body)
+        assert len(pieces) <= 3, [len(p) for p in pieces]
+        assert all(len(p) > OVERLAP for p in pieces), [len(p) for p in pieces]
+
+    @pytest.mark.parametrize("lead", [5, 17, 60, 149, 151, 400])
+    def test_wherever_that_break_falls(self, lead):
+        body = ("x" * lead) + "\n\n" + ("word " * 400)
+        pieces = _cut(body)
+        assert len(pieces) <= 3, f"lead {lead}: {[len(p) for p in pieces]}"
+
+    def test_every_piece_is_within_the_limit(self):
+        body = "Tiny.\n\n" + ("word " * 1000)
+        assert all(len(p) <= MAX_CHARS for p in _cut(body))
+
+    def test_the_whole_body_is_still_covered(self):
+        """Progress must not come at the cost of dropping text."""
+        body = "Lead.\n\n" + " ".join(f"w{n}" for n in range(900))
+        joined = " ".join(_cut(body))
+        for word in ("w0", "w450", "w899"):
+            assert word in joined
+
+    def test_consecutive_pieces_still_overlap(self):
+        body = "Lead.\n\n" + " ".join(f"w{n}" for n in range(900))
+        pieces = _cut(body)
+        assert len(pieces) >= 2
+        assert sum(len(p) for p in pieces) > len(body), "no overlap left at all"
+
+    def test_a_run_with_no_break_at_all_still_terminates(self):
+        assert [len(p) for p in _cut("x" * 3000)] == [1200, 1200, 900]
+
+    def test_ordinary_prose_is_unchanged_in_shape(self):
+        body = ("para body here. " * 40 + "\n\n") * 4
+        pieces = _cut(body)
+        assert 3 <= len(pieces) <= 5
+        assert all(200 < len(p) <= MAX_CHARS for p in pieces)
