@@ -237,3 +237,54 @@ class TestMergingStaysInsideItsSection:
         chunks = split(doc, "d.md")
         assert [c.title for c in chunks] == ["", "First"]
         assert chunks[0].cite == "d.md"
+
+
+class TestHeadingsInsideCodeFences:
+    """A commented line in a shell example starts with # in exactly the way an ATX
+    heading does. Treating it as one split the block in half, dropped the line itself,
+    and invented a section named after the comment. Documentation is mostly shell
+    examples, so this fired on the kind of page this project exists to index."""
+
+    DOC = (
+        "# Install\n\nRun this:\n\n```bash\n# pull the model\n"
+        "ollama pull nomic-embed-text\n```\n\nThen start it.\n"
+    )
+
+    def test_the_comment_is_not_a_heading(self):
+        assert [c.title for c in split(self.DOC, "i.md")] == ["Install"]
+
+    def test_the_comment_line_survives(self):
+        assert "# pull the model" in split(self.DOC, "i.md")[0].text
+
+    def test_the_block_is_not_cut_in_half(self):
+        text = split(self.DOC, "i.md")[0].text
+        assert text.count("```") == 2
+
+    def test_tilde_fences_count_too(self):
+        doc = "# T\n\n~~~sh\n# a comment\necho hi\n~~~\n\nAfter.\n"
+        assert [c.title for c in split(doc, "t.md")] == ["T"]
+
+    def test_a_heading_after_a_closed_fence_still_works(self):
+        doc = "# One\n\n```\n# not a heading\n```\n\n# Two\n\nBody of two here.\n"
+        assert [c.title for c in split(doc, "t.md")] == ["One", "Two"]
+
+    def test_an_unterminated_fence_swallows_the_rest(self):
+        """What a Markdown renderer does, and the safer reading: keep the tail whole
+        rather than split it on something that is probably not a heading."""
+        doc = "# One\n\nText here.\n\n```\n# still inside the block\n"
+        assert [c.title for c in split(doc, "t.md")] == ["One"]
+
+    def test_ordinary_headings_are_untouched(self):
+        doc = "# A\n\nBody a.\n\n## B\n\nBody b.\n\n### C\n\nBody c.\n"
+        assert [c.title for c in split(doc, "t.md")] == ["A", "B", "C"]
+
+    def test_the_bundled_corpus_still_splits_sensibly(self):
+        """The three pages that ship in the image contain shell examples."""
+        from cold_start.ingest import read_folder
+
+        for name, text in read_folder("corpus"):
+            chunks = split(text, name)
+            assert chunks, name
+            for chunk in chunks:
+                assert "```" not in chunk.title, f"{name}: fence became a title"
+                assert not chunk.title.startswith(("ollama ", "docker ", "curl ")), chunk.title

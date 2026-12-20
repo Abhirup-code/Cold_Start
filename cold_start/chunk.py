@@ -23,6 +23,10 @@ from dataclasses import dataclass
 # row of dashes as a heading would split tables down the middle.
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$", re.MULTILINE)
 PARAGRAPH = re.compile(r"\n\s*\n")
+# Fenced code blocks, ``` or ~~~, with whatever language tag follows the opening fence.
+# Documentation is full of shell examples, and a commented line in one begins with # in
+# exactly the way an ATX heading does.
+FENCE = re.compile(r"^(?P<fence>```+|~~~+)[^\n]*$", re.MULTILINE)
 
 # Big enough to hold a worked example, small enough that a sentence of it still matters
 # to the vector. Characters rather than tokens: it is the unit the splitter can see, and
@@ -60,9 +64,36 @@ def chunk_id(source: str, index: int, text: str) -> str:
     return digest[:32]
 
 
+def _fenced(text: str) -> list[tuple[int, int]]:
+    """The spans covered by fenced code blocks, so headings inside them can be ignored.
+
+    An unterminated fence runs to the end of the document, which is what a Markdown
+    renderer does with one and is the safer reading here: better to keep a tail of a page
+    whole than to split it on something that is not a heading.
+    """
+    spans = []
+    opener = None
+    for mark in FENCE.finditer(text):
+        if opener is None:
+            opener = mark
+        elif mark.group("fence")[0] == opener.group("fence")[0]:
+            spans.append((opener.start(), mark.end()))
+            opener = None
+    if opener is not None:
+        spans.append((opener.start(), len(text)))
+    return spans
+
+
 def _sections(text: str) -> list[tuple[str, str]]:
     """(title, body) per heading. Text before the first heading keeps an empty title."""
-    marks = list(HEADING.finditer(text))
+    # A line like "# pull the model" inside a ```bash block is a comment, not a heading.
+    # Treating it as one split the block in half, lost the line itself, and invented a
+    # section titled "pull the model". Shell examples in documentation are full of them.
+    spans = _fenced(text)
+    marks = [
+        m for m in HEADING.finditer(text)
+        if not any(start <= m.start() < end for start, end in spans)
+    ]
     if not marks:
         body = text.strip()
         return [("", body)] if body else []
