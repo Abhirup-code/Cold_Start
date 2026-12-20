@@ -110,3 +110,47 @@ jobs:
       - name: Stop
         if: always()
         run: docker compose -f compose.yaml -f compose.ci.yaml down -v --remove-orphans
+
+  publish:
+    # docs/plan.md phase 5 ends with publishing the image to GHCR, which is free for
+    # public repositories. Until now the image was built on every pull request and
+    # thrown away, so the only way to run this project was to build it yourself.
+    #
+    # Only on a push to main, and only after everything that could say the image is
+    # broken has passed. A pull request from a fork must never reach this job: it would
+    # publish unreviewed code under this repository's name.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, scripts, image, compose]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Narrower than putting this at the top of the file: every other job here keeps
+      # read-only credentials, and only this one can write a package.
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      # Plain docker rather than docker/login-action and docker/build-push-action. Two
+      # fewer third-party actions to pin and audit, for three commands that do the same
+      # thing on a runner that already has docker and buildx.
+      - name: Sign in to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" \
+            | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push
+        run: |
+          set -euo pipefail
+          # Lowercase: GHCR rejects an uppercase path, and the owner here is not.
+          image="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          docker build \
+            --tag "$image:${{ github.sha }}" \
+            --tag "$image:latest" \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            .
+          # The budget applies to what is published, not only to what is tested.
+          IMAGE="$image:${{ github.sha }}" ./scripts/image-size.sh
+          docker push "$image:${{ github.sha }}"
+          docker push "$image:latest"
+          echo "published $image:${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"

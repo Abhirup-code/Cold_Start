@@ -7,6 +7,12 @@ machine, with nothing to sign up for and no API key.
 docker compose up
 ```
 
+Or without building it, once CI has published one:
+
+```
+docker pull ghcr.io/abhirup-code/cold_start:latest
+```
+
 Three containers: this app, Qdrant for the vectors, Ollama for the embedding and chat
 models. Three Markdown pages ship in the image and are indexed on start-up, so there is
 something to ask as soon as `up` returns.
