@@ -86,10 +86,22 @@ def test_one_enormous_word_still_terminates():
 
 
 def test_a_scrap_joins_the_piece_before_it_rather_than_standing_alone():
-    page = "# Real\n\n" + "A proper paragraph with real content in it. " * 3 + "\n\n## Tiny\n\nok"
+    """Inside one section. This used to use a scrap under its own "## Tiny" heading and
+    assert it was absorbed, which is the bug fixed alongside this: cite comes from the
+    title, so absorbing it filed the text under the heading above."""
+    page = "# Real\n\n" + "A proper paragraph with real content in it. " * 3 + "\n\nok"
     chunks = split(page, "scrap.md")
     assert all(len(c.text) >= MIN_CHARS for c in chunks)
     assert "ok" in chunks[-1].text
+    assert all(c.title == "Real" for c in chunks)
+
+
+def test_a_scrap_under_its_own_heading_keeps_that_heading():
+    page = "# Real\n\n" + "A proper paragraph with real content in it. " * 3 + "\n\n## Tiny\n\nok"
+    chunks = split(page, "scrap.md")
+    assert chunks[-1].title == "Tiny"
+    assert chunks[-1].cite == "scrap.md#Tiny"
+    assert "ok" not in chunks[0].text
 
 
 def test_a_scrap_at_the_very_start_is_kept_because_there_is_nothing_to_join():
@@ -186,3 +198,42 @@ class TestCuttingMakesProgress:
         pieces = _cut(body)
         assert 3 <= len(pieces) <= 5
         assert all(200 < len(p) <= MAX_CHARS for p in pieces)
+
+
+class TestMergingStaysInsideItsSection:
+    """cite is built from the chunk's title, so a merge across a heading does not just
+    group text oddly, it attributes it to the wrong part of the document. An answer then
+    quotes one section and points the reader at another."""
+
+    DOC = "# Installing\n\n" + ("install step. " * 20) + "\n\n# Troubleshooting\n\nRestart it.\n"
+
+    def test_a_short_section_is_not_swallowed_by_the_previous_one(self):
+        titles = [c.title for c in split(self.DOC, "doc.md")]
+        assert titles == ["Installing", "Troubleshooting"]
+
+    def test_its_text_is_not_filed_under_the_wrong_heading(self):
+        first = split(self.DOC, "doc.md")[0]
+        assert "Restart it." not in first.text
+
+    def test_it_is_cited_as_itself(self):
+        short = split(self.DOC, "doc.md")[-1]
+        assert short.cite == "doc.md#Troubleshooting"
+        assert short.text == "Restart it."
+
+    def test_a_short_piece_inside_one_section_still_merges(self):
+        """The behaviour that was wanted: a stray line joins the piece before it."""
+        body = "# Only\n\n" + ("word " * 400) + "\n\nok.\n"
+        chunks = split(body, "doc.md")
+        assert all(c.title == "Only" for c in chunks)
+        assert chunks[-1].text.endswith("ok.")
+        assert len(chunks[-1].text) > MIN_CHARS
+
+    def test_several_short_sections_each_keep_their_own_title(self):
+        doc = "".join(f"# S{n}\n\nShort {n}.\n\n" for n in range(4))
+        assert [c.title for c in split(doc, "d.md")] == ["S0", "S1", "S2", "S3"]
+
+    def test_the_lead_before_any_heading_is_not_merged_into_a_section(self):
+        doc = "Lead line.\n\n# First\n\nShort.\n"
+        chunks = split(doc, "d.md")
+        assert [c.title for c in chunks] == ["", "First"]
+        assert chunks[0].cite == "d.md"

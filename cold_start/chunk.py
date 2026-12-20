@@ -112,9 +112,14 @@ def split(text: str, source: str) -> list[Chunk]:
     chunks: list[Chunk] = []
     for title, body in _sections(text):
         for piece in _cut(body):
-            if chunks and len(piece) < MIN_CHARS:
-                # Too small to stand alone, so it joins the piece before it rather than
-                # becoming a vector that is weakly near everything.
+            # Merging a short piece into the one before it only makes sense inside a
+            # section. Across a heading it moved one section's text under the previous
+            # section's title, and cite is built from that title, so the answer pointed
+            # at the wrong heading: a short "Troubleshooting" section was quoted and
+            # cited as "Installing". A short section stands on its own instead, which is
+            # a weak vector but an honest citation.
+            mergeable = chunks and chunks[-1].title == title and len(piece) < MIN_CHARS
+            if mergeable:
                 last = chunks[-1]
                 merged = f"{last.text}\n\n{piece}"
                 chunks[-1] = Chunk(
