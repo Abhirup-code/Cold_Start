@@ -31,7 +31,12 @@ class VectorStore(Protocol):
         """Make the collection if it is not there. Safe to call on every start."""
 
     def upsert(self, chunks: list[Chunk], vectors: list[list[float]]) -> int:
-        """Store chunks by id, replacing any already there. Returns how many."""
+        """Store chunks by id, replacing any already there. Returns how many.
+
+        Rejects a vector whose length is not the dimension ensure() declared. Qdrant
+        refuses the write itself; the in-memory store has to be told to, or the two
+        behave differently in exactly the situation the fake exists to rehearse.
+        """
 
     def search(self, vector: list[float], limit: int) -> list[Hit]:
         """The nearest chunks, nearest first."""
@@ -69,6 +74,16 @@ class MemoryStore:
         if len(chunks) != len(vectors):
             raise StoreUnavailable(f"{len(chunks)} chunks against {len(vectors)} vectors")
         for chunk, vector in zip(chunks, vectors, strict=True):
+            # Checked here rather than at search time. A vector of the wrong length used
+            # to be stored happily, and the first sign of it was every later search
+            # failing with "vector of 256 searched against vectors of 2": an error about
+            # the query, pointing at the search, a long way from the write that caused
+            # it. The store stays poisoned until something re-ingests.
+            if self.dim is not None and len(vector) != self.dim:
+                raise StoreUnavailable(
+                    f"{chunk.cite}: vector of {len(vector)} for a store of {self.dim}. "
+                    f"This usually means the embedding model changed without a reindex."
+                )
             self.chunks[chunk.id] = chunk
             self.vectors[chunk.id] = vector
         return len(chunks)

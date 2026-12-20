@@ -154,3 +154,56 @@ class TestKnown:
 
     def test_an_empty_store_knows_nothing(self, store):
         assert store.known([f"{n:032x}" for n in range(3)]) == set()
+
+
+class TestAVectorOfTheWrongSize:
+    """The failure used to surface a long way from its cause. A wrong-length vector was
+    stored without complaint, and the first sign of it was every later search failing
+    with a message about the query's dimension, pointing at the search rather than at
+    the write. The store stayed poisoned until something re-ingested."""
+
+    def test_it_is_refused_at_the_write(self):
+        store = MemoryStore()
+        store.ensure(4)
+        chunk = Chunk("a" * 32, "page.md", "Title", "text")
+        with pytest.raises(StoreUnavailable, match="vector of 2 for a store of 4"):
+            store.upsert([chunk], [[1.0, 0.0]])
+
+    def test_nothing_is_stored_when_it_is_refused(self):
+        store = MemoryStore()
+        store.ensure(4)
+        with pytest.raises(StoreUnavailable):
+            store.upsert([Chunk("a" * 32, "p.md", "T", "t")], [[1.0, 0.0]])
+        assert store.count() == 0
+
+    def test_the_error_names_the_chunk(self):
+        """So the fix is "which document", not "somewhere in the last batch"."""
+        store = MemoryStore()
+        store.ensure(4)
+        with pytest.raises(StoreUnavailable, match="page.md#Title"):
+            store.upsert([Chunk("a" * 32, "page.md", "Title", "t")], [[1.0, 0.0]])
+
+    def test_the_error_says_what_usually_causes_it(self):
+        store = MemoryStore()
+        store.ensure(4)
+        with pytest.raises(StoreUnavailable, match="embedding model changed"):
+            store.upsert([Chunk("a" * 32, "p.md", "T", "t")], [[1.0, 0.0]])
+
+    def test_a_search_still_works_afterwards(self):
+        """The point: one bad write no longer breaks every later read."""
+        store = MemoryStore()
+        store.ensure(4)
+        with pytest.raises(StoreUnavailable):
+            store.upsert([Chunk("a" * 32, "p.md", "T", "t")], [[1.0, 0.0]])
+        store.upsert([Chunk("b" * 32, "p.md", "T", "ok")], [[1.0, 0.0, 0.0, 0.0]])
+        assert len(store.search([1.0, 0.0, 0.0, 0.0], 2)) == 1
+
+    def test_a_correct_vector_is_unaffected(self):
+        store = MemoryStore()
+        store.ensure(4)
+        assert store.upsert([Chunk("a" * 32, "p.md", "T", "t")], [[1.0, 0.0, 0.0, 0.0]]) == 1
+
+    def test_a_store_with_no_declared_dimension_accepts_anything(self):
+        """ensure() has not been called, so there is nothing to check against yet."""
+        store = MemoryStore()
+        assert store.upsert([Chunk("a" * 32, "p.md", "T", "t")], [[1.0, 0.0]]) == 1
