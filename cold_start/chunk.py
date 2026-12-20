@@ -91,7 +91,8 @@ def _sections(text: str) -> list[tuple[str, str]]:
     # section titled "pull the model". Shell examples in documentation are full of them.
     spans = _fenced(text)
     marks = [
-        m for m in HEADING.finditer(text)
+        m
+        for m in HEADING.finditer(text)
         if not any(start <= m.start() < end for start, end in spans)
     ]
     if not marks:

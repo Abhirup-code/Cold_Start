@@ -83,7 +83,7 @@ Environment variables, all optional:
 |---|---|
 | `GET /healthz` | ready, chunk count, which embedder, and `degraded` if applicable |
 | `POST /ingest` | index the corpus folder; reports new, reused and skipped |
-| `GET /search?q=` | retrieval only, no model in the way |
+| `GET /search?q=&k=` | retrieval only, no model in the way; k is 1 to 20 |
 | `POST /ask` | retrieval plus an answer, with sources |
 
 `/search` and `/ask` are separate on purpose. When an answer is wrong the first question

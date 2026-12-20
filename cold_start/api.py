@@ -17,7 +17,7 @@ import logging
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from cold_start.chunk import Chunk
@@ -45,6 +45,11 @@ Question: {question}
 Answer:"""
 
 
+#: The most chunks one request may ask for. A larger answer is slower, costs more
+#: context in the prompt, and past a point adds only noise to it.
+MAX_TOP_K = 20
+
+
 @dataclass
 class Stack:
     """The three pieces the endpoints need, built once and handed to each request."""
@@ -63,7 +68,7 @@ class Stack:
 
 class Ask(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
-    top_k: int | None = Field(default=None, ge=1, le=20)
+    top_k: int | None = Field(default=None, ge=1, le=MAX_TOP_K)
 
 
 class Source(BaseModel):
@@ -187,7 +192,15 @@ def create_app(stack: Stack | None = None, auto_ingest: bool | None = None) -> F
         return {"documents": report.documents, "chunks": report.chunks, "skipped": report.skipped}
 
     @app.get("/search")
-    def search(stack: Annotated[Stack, Depends(current)], q: str, k: int | None = None) -> dict:
+    def search(
+        stack: Annotated[Stack, Depends(current)],
+        q: str,
+        # Same bounds as Ask.top_k. Untyped, k=0 fell through "k or top_k" and quietly
+        # returned the default four, and k=-1 reached the store as a negative limit and
+        # came back with everything but the last row. Both are nonsense answers to a
+        # clear question, and the body of /ask has been validating this all along.
+        k: Annotated[int | None, Query(ge=1, le=MAX_TOP_K)] = None,
+    ) -> dict:
         """Retrieval on its own, so a wrong answer can be blamed on the right half."""
         hits = _retrieve(stack, q, k)
         found = {"query": q, "sources": [Source.of(h.chunk, h.score) for h in hits]}

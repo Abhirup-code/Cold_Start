@@ -7,7 +7,7 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
-from cold_start.api import create_app, fake_stack
+from cold_start.api import MAX_TOP_K, create_app, fake_stack
 from cold_start.config import Settings
 from cold_start.providers import ModelUnavailable
 from cold_start.store import StoreUnavailable
@@ -268,3 +268,44 @@ class TestStartupFailuresDoNotStopTheApp:
         with caplog.at_level(logging.WARNING, logger="cold_start.api"):
             TestClient(create_app(stack))
         assert "connection refused" in caplog.text
+
+
+class TestTheSearchLimit:
+    """/ask validated top_k from the day it was written. /search took the same number as
+    a bare query parameter with no bounds, so the same question got two standards."""
+
+    @pytest.fixture
+    def client(self):
+        client = TestClient(create_app(fake_stack(Settings(corpus="corpus")), auto_ingest=False))
+        client.post("/ingest")
+        return client
+
+    def test_no_k_uses_the_configured_default(self, client):
+        body = client.get("/search", params={"q": "indexing"}).json()
+        assert len(body["sources"]) == Settings().top_k
+
+    def test_zero_is_refused_rather_than_silently_meaning_the_default(self, client):
+        """k=0 is falsy, so "k or top_k" turned a request for nothing into four."""
+        assert client.get("/search", params={"q": "indexing", "k": 0}).status_code == 422
+
+    def test_a_negative_k_is_refused(self, client):
+        """It reached the store as a limit and came back with all but the last row."""
+        assert client.get("/search", params={"q": "indexing", "k": -1}).status_code == 422
+
+    def test_one_is_allowed(self, client):
+        assert len(client.get("/search", params={"q": "indexing", "k": 1}).json()["sources"]) == 1
+
+    def test_the_ceiling_is_allowed(self, client):
+        assert client.get("/search", params={"q": "indexing", "k": MAX_TOP_K}).status_code == 200
+
+    def test_past_the_ceiling_is_refused(self, client):
+        assert (
+            client.get("/search", params={"q": "indexing", "k": MAX_TOP_K + 1}).status_code == 422
+        )
+
+    @pytest.mark.parametrize("k", [0, -1, MAX_TOP_K + 1])
+    def test_ask_and_search_agree_on_what_is_allowed(self, client, k):
+        """The point of the fix: one concept, one rule."""
+        get = client.get("/search", params={"q": "indexing", "k": k}).status_code
+        post = client.post("/ask", json={"question": "indexing?", "top_k": k}).status_code
+        assert get == post == 422
