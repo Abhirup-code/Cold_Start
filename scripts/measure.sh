@@ -72,7 +72,7 @@ while :; do
 
   body=$(curl -fsS -m 10 -X POST "$URL/ask" \
     -H 'content-type: application/json' \
-    -d "$(python3 -c 'import json,os; print(json.dumps({"question": os.environ["QUESTION"]}))')" \
+    -d "$(python3 -c 'import json,sys; print(json.dumps({"question": sys.argv[1]}))' "$QUESTION")" \
     2>/dev/null) || body=""
 
   if [ -n "$body" ] && python3 -c "

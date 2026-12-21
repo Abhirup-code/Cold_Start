@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import textwrap
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -181,3 +185,74 @@ class TestMeasureRecordsMemory:
         """So the test above cannot drift away from what the script actually runs."""
         assert '"B": 1 / 1048576' in self.text or "'B': 1 / 1048576" in self.text
         assert "KiB" in self.text and "GiB" in self.text
+
+
+class TestMeasureActuallyRuns:
+    """The tests above read the script. These run it, against a docker that does nothing
+    and an app that answers, because reading it did not notice that it could never end."""
+
+    script = ROOT / "scripts" / "measure.sh"
+
+    @pytest.fixture
+    def asked(self):
+        """The questions a stand-in app received, and the URL it is listening on."""
+        questions = []
+
+        class App(BaseHTTPRequestHandler):
+            def _send(self, status, body):
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def do_GET(self):
+                self._send(200, {"ready": True})
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+                if not raw:
+                    self._send(422, {"detail": "no body"})
+                    return
+                questions.append(json.loads(raw)["question"])
+                self._send(200, {"answer": "yes", "sources": [{"cite": "a.md"}]})
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), App)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        yield questions, f"http://127.0.0.1:{server.server_port}"
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+    def run(self, tmp_path, url, **extra):
+        docker = tmp_path / "docker"
+        docker.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        docker.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "QUESTION"}
+        env |= {
+            "PATH": f"{tmp_path}:{env['PATH']}",
+            "URL": url,
+            "TIMEOUT_S": "3",
+            "OUT": str(tmp_path / "out.txt"),
+            **extra,
+        }
+        return subprocess.run(
+            ["bash", str(self.script), "warm"], env=env, capture_output=True, text=True
+        )
+
+    def test_it_finishes_when_the_stack_answers(self, asked, tmp_path):
+        """QUESTION was a shell variable that was never exported, and the line that built
+        the request read it from the environment. Every request went out empty."""
+        questions, url = asked
+        done = self.run(tmp_path, url)
+        assert done.returncode == 0, done.stderr
+        assert questions == ["How do I index a folder?"]
+        assert "total:" in (tmp_path / "out.txt").read_text(encoding="utf-8")
+
+    def test_a_question_with_quotes_in_it_survives(self, asked, tmp_path):
+        questions, url = asked
+        awkward = 'what does "up" mean, and what\'s $HOME?'
+        assert self.run(tmp_path, url, QUESTION=awkward).returncode == 0
+        assert questions == [awkward]
