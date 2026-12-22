@@ -40,7 +40,15 @@ class TestReadFolder:
     def test_an_enormous_file_is_skipped_rather_than_taking_the_run_down(self, tmp_path):
         (tmp_path / "huge.md").write_text("x" * 2_000_001, encoding="utf-8")
         (tmp_path / "fine.md").write_text("# T\n\nText.", encoding="utf-8")
-        assert [s for s, _ in read_folder(tmp_path)] == ["fine.md"]
+        assert [s for s, text in read_folder(tmp_path) if text] == ["fine.md"]
+
+    def test_an_enormous_file_is_reported_as_skipped(self, tmp_path, store):
+        """It used to be left out of the count and the skipped list both."""
+        (tmp_path / "huge.md").write_text("x" * 2_000_001, encoding="utf-8")
+        (tmp_path / "fine.md").write_text("# T\n\nText.", encoding="utf-8")
+        report = ingest(read_folder(tmp_path), HashEmbedder(), store)
+        assert report.skipped == ["huge.md"]
+        assert report.documents == 2
 
     def test_a_missing_folder_says_which_one(self, tmp_path):
         with pytest.raises(FileNotFoundError, match="is not a folder"):

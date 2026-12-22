@@ -11,6 +11,7 @@ the time it takes to answer for one.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ import httpx
 from cold_start.chunk import Chunk, split
 from cold_start.providers import Embedder, ModelUnavailable
 from cold_start.store import VectorStore
+
+log = logging.getLogger("cold_start.ingest")
 
 BATCH = 32
 # Enough for a documentation page and small enough that one enormous file cannot take
@@ -60,9 +63,14 @@ def read_folder(folder: str | Path) -> Iterator[tuple[str, str]]:
     if not root.is_dir():
         raise FileNotFoundError(f"{root} is not a folder")
     for path in sorted(root.rglob("*.md")):
+        source = str(path.relative_to(root))
         if path.stat().st_size > MAX_BYTES:
+            # Handed on empty rather than dropped, so ingest lists it as skipped. A page
+            # that vanishes without a word is one somebody spends an evening looking for.
+            log.warning("%s is over %d bytes, not indexed", source, MAX_BYTES)
+            yield source, ""
             continue
-        yield str(path.relative_to(root)), path.read_text(encoding="utf-8", errors="replace")
+        yield source, path.read_text(encoding="utf-8", errors="replace")
 
 
 def strip_html(html: str) -> str:
