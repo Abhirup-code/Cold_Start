@@ -309,3 +309,39 @@ class TestTheSearchLimit:
         get = client.get("/search", params={"q": "indexing", "k": k}).status_code
         post = client.post("/ask", json={"question": "indexing?", "top_k": k}).status_code
         assert get == post == 422
+
+
+class TestEachModelHasItsOwnIndex:
+    """Run once before the model exists, then again after. That is the ordinary story of
+    a first boot, and it used to leave a store no search could read."""
+
+    @staticmethod
+    def boot(client, embedder):
+        from cold_start.api import build_stack
+        from cold_start.startup import Choice
+
+        stack = build_stack(Settings(corpus="corpus"), Choice(embedder, degraded=False))
+        stack.store._client = client
+        return TestClient(create_app(stack))
+
+    def test_search_works_after_the_real_model_replaces_the_fallback(self):
+        from qdrant_client import QdrantClient
+
+        from cold_start.providers import HashEmbedder
+
+        real = HashEmbedder(768)
+        real.name = "nomic-embed-text:v1.5"
+        qdrant = QdrantClient(":memory:")
+        self.boot(qdrant, HashEmbedder())
+        response = self.boot(qdrant, real).get("/search", params={"q": "index a folder"})
+        assert response.status_code == 200, response.text
+        assert response.json()["sources"]
+
+    def test_two_models_of_the_same_width_are_kept_apart(self):
+        """The worse case: nothing errors, the scores just mean nothing."""
+        from cold_start.api import collection_for
+        from cold_start.providers import OllamaEmbedder
+
+        one, two = OllamaEmbedder("http://o", "a:v1"), OllamaEmbedder("http://o", "a:v2")
+        assert collection_for("docs", one) == "docs-a-v1"
+        assert collection_for("docs", one) != collection_for("docs", two)

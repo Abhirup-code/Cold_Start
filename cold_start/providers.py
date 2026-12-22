@@ -28,6 +28,8 @@ HASH_DIM = 256
 class Embedder(Protocol):
     """Turns text into vectors. Must return one vector per input, in order."""
 
+    name: str
+
     @property
     def dim(self) -> int: ...
 

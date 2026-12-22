@@ -14,6 +14,7 @@ model in the way.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -89,6 +90,17 @@ class Source(BaseModel):
         )
 
 
+def collection_for(base: str, embedder: Embedder) -> str:
+    """One collection per embedding model.
+
+    Vectors from two models cannot be compared, even when they are the same length, and a
+    chunk id says nothing about which model embedded it. Sharing one collection meant a
+    first run on the fallback embedder left 256-wide vectors behind, the next run saw
+    every id already stored and embedded nothing, and every search after that failed.
+    """
+    return f"{base}-{re.sub(r'[^a-z0-9]+', '-', embedder.name.lower()).strip('-')}"
+
+
 def build_stack(settings: Settings, choice: Choice | None = None) -> Stack:
     """The real stack. Choosing the embedder is the one step that waits on the network:
     on a first boot the weights are still downloading, and this blocks until they land
@@ -103,7 +115,9 @@ def build_stack(settings: Settings, choice: Choice | None = None) -> Stack:
         settings=settings,
         embedder=choice.embedder,
         generator=OllamaGenerator(settings.ollama_url, settings.chat_model),
-        store=QdrantStore(settings.qdrant_url, settings.collection),
+        store=QdrantStore(
+            settings.qdrant_url, collection_for(settings.collection, choice.embedder)
+        ),
         degraded=choice.warning,
     )
 

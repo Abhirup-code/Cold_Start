@@ -74,7 +74,7 @@ Environment variables, all optional:
 |---|---|---|
 | `QDRANT_URL` | `http://qdrant:6333` | |
 | `OLLAMA_URL` | `http://ollama:11434` | |
-| `COLLECTION` | `docs` | |
+| `COLLECTION` | `docs` | the embedding model's name is added to this, so each model has its own index |
 | `EMBED_MODEL` | `nomic-embed-text:v1.5` | |
 | `CHAT_MODEL` | `llama3.2:1b` | |
 | `CORPUS` | `/app/corpus` | folder of Markdown to index |
