@@ -265,3 +265,68 @@ class TestItDoesNotEmbedTwice:
     def test_a_first_run_says_nothing_about_reuse(self):
         store, embedder = MemoryStore(), CountingEmbedder()
         assert "already indexed" not in str(ingest(read_folder("corpus"), embedder, store))
+
+
+def _qdrant():
+    from qdrant_client import QdrantClient
+
+    from cold_start.store import QdrantStore
+
+    store = QdrantStore("in-process", "docs")
+    store._client = QdrantClient(":memory:")
+    return store
+
+
+@pytest.mark.parametrize("make", [MemoryStore, _qdrant], ids=["memory", "qdrant"])
+class TestStaleChunksAreRemoved:
+    """An edited page gets new chunk ids. Until the old ones are deleted, both versions
+    are in the index, and an answer can be drawn from the one that was corrected."""
+
+    OLD = ("a.md", "# Port\n\nThe service listens on port 8080.")
+    NEW = ("a.md", "# Port\n\nThe service listens on port 8000.")
+    OTHER = ("b.md", "# Other\n\nSomething else entirely.")
+
+    def texts(self, store):
+        from cold_start.providers import HashEmbedder
+
+        return {h.chunk.text for h in store.search(HashEmbedder().embed_query("port"), 20)}
+
+    def test_an_edit_replaces_the_old_text(self, make):
+        store = make()
+        ingest([self.OLD, self.OTHER], CountingEmbedder(), store, prune=True)
+        report = ingest([self.NEW, self.OTHER], CountingEmbedder(), store, prune=True)
+        assert (report.chunks, report.reused, report.removed) == (1, 1, 1)
+        assert not any("8080" in t for t in self.texts(store))
+        assert any("8000" in t for t in self.texts(store))
+
+    def test_a_deleted_page_leaves_the_index(self, make):
+        store = make()
+        ingest([self.OLD, self.OTHER], CountingEmbedder(), store, prune=True)
+        assert ingest([self.OTHER], CountingEmbedder(), store, prune=True).removed == 1
+        assert store.count() == 1
+
+    def test_an_unchanged_corpus_loses_nothing(self, make):
+        store = make()
+        ingest([self.OLD, self.OTHER], CountingEmbedder(), store, prune=True)
+        assert ingest([self.OLD, self.OTHER], CountingEmbedder(), store, prune=True).removed == 0
+        assert store.count() == 2
+
+    def test_a_partial_list_deletes_nothing_unless_asked(self, make):
+        store = make()
+        ingest([self.OLD, self.OTHER], CountingEmbedder(), store)
+        ingest([self.OLD], CountingEmbedder(), store)
+        assert store.count() == 2
+
+
+def test_the_api_removes_a_page_that_was_deleted(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from cold_start.api import create_app, fake_stack
+    from cold_start.config import Settings
+
+    (tmp_path / "a.md").write_text("# A\n\nBody of A.", encoding="utf-8")
+    (tmp_path / "b.md").write_text("# B\n\nBody of B.", encoding="utf-8")
+    client = TestClient(create_app(fake_stack(Settings(corpus=str(tmp_path)))))
+    (tmp_path / "b.md").unlink()
+    assert client.post("/ingest").json()["removed"] == 1
+    assert client.get("/healthz").json()["chunks"] == 1

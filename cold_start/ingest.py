@@ -42,11 +42,15 @@ class Report:
     #: Chunks already in the store, so not embedded again. On an unchanged corpus this
     #: is every chunk and the restart costs nothing.
     reused: int = 0
+    #: Chunks deleted because the text they came from has been edited or removed.
+    removed: int = 0
 
     def __str__(self) -> str:
         line = f"{self.chunks} chunks from {self.documents} documents"
         if self.reused:
             line = f"{line}, {self.reused} already indexed"
+        if self.removed:
+            line = f"{line}, {self.removed} out of date and removed"
         return f"{line}, {len(self.skipped)} skipped" if self.skipped else line
 
 
@@ -103,6 +107,7 @@ def ingest(
     store: VectorStore,
     batch: int = BATCH,
     reindex: bool = False,
+    prune: bool = False,
 ) -> Report:
     """Chunk, embed and store. Returns what it did.
 
@@ -111,6 +116,10 @@ def ingest(
     editing a document changes its ids. Pass reindex to embed everything regardless,
     which is what you want after changing the embedding model, since the vectors are
     then wrong while the ids are unchanged.
+
+    Pass prune when the documents are the whole corpus, and chunks that are no longer in
+    it are deleted. Off by default, because a partial list of documents would take
+    everything it does not mention with it.
     """
     store.ensure(embedder.dim)
     chunks: list[Chunk] = []
@@ -123,6 +132,8 @@ def ingest(
             skipped.append(source)
             continue
         chunks.extend(found)
+
+    current = {c.id for c in chunks}
 
     reused = 0
     if not reindex and chunks:
@@ -141,4 +152,6 @@ def ingest(
             # whichever pages happened to come first. Let it fail and be run again.
             raise
         stored += store.upsert(window, vectors)
-    return Report(documents=seen, chunks=stored, skipped=skipped, reused=reused)
+    # Last, so that a model failing part way through leaves the old text searchable.
+    removed = store.prune(current) if prune else 0
+    return Report(documents=seen, chunks=stored, skipped=skipped, reused=reused, removed=removed)

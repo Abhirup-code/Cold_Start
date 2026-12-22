@@ -158,7 +158,7 @@ def first_ingest(stack: Stack) -> None:
     wrong. A corpus folder that is not there is the same: say so, carry on.
     """
     try:
-        report = ingest(read_folder(stack.settings.corpus), stack.embedder, stack.store)
+        report = ingest(read_folder(stack.settings.corpus), stack.embedder, stack.store, prune=True)
     except FileNotFoundError as exc:
         log.warning("no corpus to index: %s", exc)
     except (ModelUnavailable, StoreUnavailable) as exc:
@@ -199,7 +199,9 @@ def create_app(stack: Stack | None = None, auto_ingest: bool | None = None) -> F
     @app.post("/ingest")
     def ingest_corpus(stack: Annotated[Stack, Depends(current)]) -> dict:
         try:
-            report = ingest(read_folder(stack.settings.corpus), stack.embedder, stack.store)
+            report = ingest(
+                read_folder(stack.settings.corpus), stack.embedder, stack.store, prune=True
+            )
         except FileNotFoundError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
         except (ModelUnavailable, StoreUnavailable) as exc:

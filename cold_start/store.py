@@ -54,6 +54,9 @@ class VectorStore(Protocol):
         biggest waste in a restart.
         """
 
+    def prune(self, keep: set[str]) -> int:
+        """Delete every chunk whose id is not in keep. Returns how many went."""
+
 
 class StoreUnavailable(RuntimeError):
     """Raised when the vector database is not there or will not answer."""
@@ -100,6 +103,13 @@ class MemoryStore:
 
     def known(self, chunk_ids: list[str]) -> set[str]:
         return {cid for cid in chunk_ids if cid in self.chunks}
+
+    def prune(self, keep: set[str]) -> int:
+        gone = self.chunks.keys() - keep
+        for cid in gone:
+            del self.chunks[cid]
+            del self.vectors[cid]
+        return len(gone)
 
 
 class QdrantStore:
@@ -189,6 +199,18 @@ class QdrantStore:
             for point in found
             if point.payload and "chunk_id" in point.payload
         }
+
+    def prune(self, keep: set[str]) -> int:
+        from qdrant_client.models import Filter, FilterSelector, HasIdCondition
+
+        stale = Filter(must_not=[HasIdCondition(has_id=[_point_id(cid) for cid in sorted(keep)])])
+        try:
+            gone = self.client.count(self.collection, count_filter=stale, exact=True).count
+            if gone:
+                self.client.delete(self.collection, FilterSelector(filter=stale), wait=True)
+        except Exception as exc:
+            raise StoreUnavailable(f"{self.url}: {exc}") from exc
+        return gone
 
     def search(self, vector: list[float], limit: int) -> list[Hit]:
         try:
