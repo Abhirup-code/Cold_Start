@@ -77,20 +77,31 @@ jobs:
           assert 'degraded' in health, 'expected the fallback embedder to be reported'
           " "$body"
 
-      - name: A question comes back with sources
+      - name: A search comes back with sources
         run: |
           set -euo pipefail
-          body=$(curl -fsS -X POST http://localhost:8000/ask \
-            -H 'content-type: application/json' \
-            -d '{"question": "How do I index a folder?"}')
+          body=$(curl -fsS -G http://localhost:8000/search \
+            --data-urlencode 'q=How do I index a folder?')
           echo "$body"
           python3 -c "
           import json, sys
-          answer = json.loads(sys.argv[1])
-          assert answer['sources'], 'retrieval found nothing'
-          assert answer['answer'].strip(), 'empty answer'
-          assert 'warning' in answer, 'degraded stack answered without saying so'
+          found = json.loads(sys.argv[1])
+          assert found['sources'], 'retrieval found nothing'
+          assert 'warning' in found, 'degraded stack answered without saying so'
           " "$body"
+
+      # There is no chat model here, so /ask cannot answer. What it can do is fail in the
+      # way it promises to: 503 and a reason, not a 500 and a traceback.
+      - name: A question without a chat model is 503, not 500
+        run: |
+          set -euo pipefail
+          status=$(curl -sS -o /tmp/ask.json -w '%{http_code}' \
+            -X POST http://localhost:8000/ask \
+            -H 'content-type: application/json' \
+            -d '{"question": "How do I index a folder?"}')
+          cat /tmp/ask.json
+          test "$status" = 503
+          grep -q 'not answering' /tmp/ask.json
 
       - name: Indexing twice does not re-embed
         run: |

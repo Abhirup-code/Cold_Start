@@ -9,7 +9,8 @@
 # So the app runs against a real Qdrant with the hash embedder, which is the degraded
 # mode it already knows how to report. That proves the image runs, the app reaches
 # Qdrant over the compose network, start-up indexing works, retrieval returns rows, and
-# the degraded warning is present on every answer. It does not prove the answers are
+# the degraded warning is present on every search. /ask has no chat model to write an
+# answer with, so CI checks that it says so with a 503. It does not prove the answers are
 # good, and nothing here should be read as claiming otherwise: scripts/measure.sh
 # exercises the real path, and a person runs it on a machine that has the models.
 

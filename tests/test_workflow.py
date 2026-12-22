@@ -90,3 +90,13 @@ class TestEveryActionIsPinned:
         for ref in self.uses():
             _, _, version = ref.partition("@")
             assert len(version) == 40 and all(c in "0123456789abcdef" for c in version), ref
+
+
+def test_the_smoke_test_does_not_expect_an_answer_from_a_model_it_left_out():
+    """The compose job runs without a chat model and used to demand a 200 from /ask,
+    which nothing in that stack could give."""
+    runs = [s.get("run", "") for s in JOBS["compose"]["steps"]]
+    asks = [r for r in runs if "/ask" in r]
+    assert len(asks) == 1
+    assert '"$status" = 503' in asks[0]
+    assert any("/search" in r and "sources" in r for r in runs), "retrieval is still checked"
