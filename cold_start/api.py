@@ -242,7 +242,7 @@ def _retrieve(stack: Stack, query: str, k: int | None):
     if not text:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "ask something")
     try:
-        vector = stack.embedder.embed([text])[0]
+        vector = stack.embedder.embed_query(text)
         return stack.store.search(vector, k or stack.settings.top_k)
     except (ModelUnavailable, StoreUnavailable) as exc:
         # Still starting is not a server fault, and answering 500 for it would have a

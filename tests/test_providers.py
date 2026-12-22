@@ -187,3 +187,39 @@ class TestFailures:
 
 def _dot(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b, strict=True))
+
+
+class TestTaskPrefixes:
+    """nomic-embed-text is trained on texts that begin by saying what they are for."""
+
+    @pytest.fixture
+    def sent(self, monkeypatch):
+        inputs = []
+
+        def post(url, payload, timeout):
+            inputs.extend(payload["input"])
+            return {"embeddings": [[1.0, 0.0] for _ in payload["input"]]}
+
+        monkeypatch.setattr("cold_start.providers._post", post)
+        return inputs
+
+    def test_a_page_and_a_question_are_marked_differently(self, sent):
+        embedder = OllamaEmbedder("http://o", "nomic-embed-text:v1.5")
+        embedder.embed(["a page"])
+        embedder.embed_query("a question")
+        assert sent == ["search_document: a page", "search_query: a question"]
+
+    def test_a_model_that_does_not_want_them_does_not_get_them(self, sent):
+        embedder = OllamaEmbedder("http://o", "all-minilm:l6-v2")
+        embedder.embed(["a page"])
+        embedder.embed_query("a question")
+        assert sent == ["a page", "a question"]
+
+    def test_the_api_embeds_a_question_as_a_question(self):
+        from cold_start.api import _retrieve, fake_stack
+
+        asked = []
+        stack = fake_stack()
+        stack.embedder.embed_query = lambda text: asked.append(text) or [0.0] * 256
+        _retrieve(stack, "how?", None)
+        assert asked == ["how?"]

@@ -33,6 +33,10 @@ class Embedder(Protocol):
 
     def embed(self, texts: list[str]) -> list[list[float]]: ...
 
+    def embed_query(self, text: str) -> list[float]:
+        """The vector for a question, which some models embed differently from a page."""
+        ...
+
 
 @runtime_checkable
 class Generator(Protocol):
@@ -71,6 +75,9 @@ class HashEmbedder:
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [self._one(t) for t in texts]
 
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed([text])[0]
+
     def _one(self, text: str) -> list[float]:
         # Hash the words, not the string, so two documents sharing most of their words
         # land near each other. Still nothing like meaning, but enough that a search in
@@ -98,6 +105,12 @@ class CannedGenerator:
         return self.answer or f"[canned answer to {len(prompt)} characters of prompt]"
 
 
+#: Models trained to be told what a text is for, as (document prefix, query prefix).
+#: nomic-embed-text's model card requires these, and Ollama passes the input through as it
+#: is. Leaving them off is not an error anywhere, only slightly worse search.
+TASK_PREFIXES = {"nomic-embed-text": ("search_document: ", "search_query: ")}
+
+
 class OllamaEmbedder:
     """Embeddings from a model running in the Ollama container."""
 
@@ -107,6 +120,8 @@ class OllamaEmbedder:
         self.name = model
         self.timeout = timeout
         self._dim: int | None = None
+        # By name without the tag, so v1.5 and latest are treated alike.
+        self._document, self._query = TASK_PREFIXES.get(model.split(":", 1)[0], ("", ""))
 
     @property
     def dim(self) -> int:
@@ -121,6 +136,12 @@ class OllamaEmbedder:
         return self._dim
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        return self._embed([self._document + text for text in texts])
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed([self._query + text])[0]
+
+    def _embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
         payload = {"model": self.model, "input": texts}
