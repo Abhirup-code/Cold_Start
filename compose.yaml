@@ -15,7 +15,10 @@ services:
       target: runtime
     image: cold-start:local
     ports:
-      - "8000:8000"
+      # Loopback only. A bare 8000:8000 listens on every interface, and /ask and /ingest
+      # have no authentication, so anyone on the same network could use them. Change this
+      # line on purpose if sharing it is what you want.
+      - "127.0.0.1:8000:8000"
     environment:
       QDRANT_URL: http://qdrant:6333
       OLLAMA_URL: http://ollama:11434

@@ -131,6 +131,12 @@ def test_only_the_app_is_published_to_the_host():
     assert "ports" not in SERVICES["ollama"]
 
 
+def test_the_app_is_published_to_this_machine_only():
+    """The API has no authentication either, and Docker's port rules go around most
+    host firewalls."""
+    assert all(str(p).startswith("127.0.0.1:") for p in SERVICES["app"]["ports"])
+
+
 def test_the_unverified_tag_is_marked_as_unverified():
     """It was taken from release notes, not from the registry's tag list."""
     text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
