@@ -142,8 +142,23 @@ def _cut(body: str, limit: int = MAX_CHARS, overlap: int = OVERLAP) -> list[str]
         if cut <= floor:
             cut = limit
         pieces.append(body[start : start + cut].strip())
-        start += cut - overlap
+        end = start + cut
+        start = _word_start(body, end - overlap, end)
     return [p for p in pieces if p]
+
+
+def _word_start(body: str, at: int, end: int) -> int:
+    """The first start of a word from `at` on, or `at` when there is none before `end`.
+
+    The overlap is counted in characters, so stepping back by it lands inside a word more
+    often than not, and the next chunk used to begin with the tail of one.
+    """
+    if body[at - 1].isspace():
+        return at
+    for here in range(at, end):
+        if body[here].isspace():
+            return here + 1
+    return at
 
 
 def split(text: str, source: str) -> list[Chunk]:

@@ -316,3 +316,26 @@ class TestFencesInsideFences:
     def test_inline_code_with_three_backticks_is_not_a_fence(self):
         text = "# One\n\n```inline``` starts this line.\n\n# Two\n\nBody of two."
         assert self.titles(text) == ["One", "Two"]
+
+
+class TestAChunkStartsOnAWord:
+    """The module says cuts are never mid-word. The ends were not. The starts were."""
+
+    def test_every_piece_is_made_of_whole_words(self):
+        words = [f"word{n:04d}" for n in range(600)]
+        pieces = _cut(" ".join(words))
+        assert len(pieces) > 2
+        assert {w for p in pieces for w in p.split()} == set(words)
+
+    def test_the_pieces_still_overlap(self):
+        words = [f"word{n:04d}" for n in range(600)]
+        pieces = _cut(" ".join(words))
+        for one, two in zip(pieces, pieces[1:], strict=False):
+            assert set(one.split()) & set(two.split())
+
+    def test_text_with_no_spaces_still_finishes(self):
+        """A mid-word start is the only kind there is here."""
+        body = "".join(chr(97 + n % 26) for n in range(5000))
+        pieces = _cut(body)
+        assert pieces[0] == body[: len(pieces[0])]
+        assert pieces[-1].endswith(body[-20:])
