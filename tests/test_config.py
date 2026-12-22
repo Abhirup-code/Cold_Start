@@ -56,9 +56,15 @@ def test_the_fallback_flag_reads_the_usual_true_words(raw):
     assert Settings.from_env({"ALLOW_HASH_FALLBACK": raw}).allow_hash_fallback is True
 
 
-@pytest.mark.parametrize("raw", ["0", "false", "no", "off", "anything else"])
-def test_anything_else_turns_it_off(raw):
+@pytest.mark.parametrize("raw", ["0", "false", "no", "off", "OFF"])
+def test_the_usual_false_words_turn_it_off(raw):
     assert Settings.from_env({"ALLOW_HASH_FALLBACK": raw}).allow_hash_fallback is False
+
+
+@pytest.mark.parametrize("name", ["ALLOW_HASH_FALLBACK", "AUTO_INGEST"])
+def test_a_typo_in_a_flag_is_refused_like_a_typo_in_a_number(name):
+    with pytest.raises(ValueError, match=f"{name} must be true or false"):
+        Settings.from_env({name: "ture"})
 
 
 def test_the_models_are_pinned_by_tag():

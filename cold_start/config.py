@@ -61,8 +61,10 @@ class Settings:
             chat_model=source.get("CHAT_MODEL", cls.chat_model),
             corpus=source.get("CORPUS", cls.corpus),
             top_k=_positive(source.get("TOP_K"), cls.top_k, "TOP_K"),
-            allow_hash_fallback=_flag(source.get("ALLOW_HASH_FALLBACK"), cls.allow_hash_fallback),
-            auto_ingest=_flag(source.get("AUTO_INGEST"), cls.auto_ingest),
+            allow_hash_fallback=_flag(
+                source.get("ALLOW_HASH_FALLBACK"), cls.allow_hash_fallback, "ALLOW_HASH_FALLBACK"
+            ),
+            auto_ingest=_flag(source.get("AUTO_INGEST"), cls.auto_ingest, "AUTO_INGEST"),
             pull_wait_s=_seconds(source.get("PULL_WAIT_S"), cls.pull_wait_s, "PULL_WAIT_S"),
         )
 
@@ -84,10 +86,20 @@ def _positive(raw: str | None, fallback: int, name: str) -> int:
     return value
 
 
-def _flag(raw: str | None, fallback: bool) -> bool:
+def _flag(raw: str | None, fallback: bool, name: str) -> bool:
+    """A yes or no from the environment, or a clear complaint.
+
+    Anything unrecognised used to mean no, so AUTO_INGEST=ture turned indexing off and
+    left an empty index with nothing to explain it.
+    """
     if raw is None or raw == "":
         return fallback
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    word = raw.strip().lower()
+    if word in {"1", "true", "yes", "on"}:
+        return True
+    if word in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be true or false, not {raw!r}")
 
 
 def _seconds(raw: str | None, fallback: float, name: str) -> float:
