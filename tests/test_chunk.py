@@ -288,3 +288,31 @@ class TestHeadingsInsideCodeFences:
             for chunk in chunks:
                 assert "```" not in chunk.title, f"{name}: fence became a title"
                 assert not chunk.title.startswith(("ollama ", "docker ", "curl ")), chunk.title
+
+
+class TestFencesInsideFences:
+    """Any fence of the same character used to close the block, whatever its length, so
+    the first line of a nested example ended the outer one."""
+
+    def titles(self, text):
+        return [c.title for c in split(text, "a.md")]
+
+    def test_a_shorter_fence_does_not_close_a_longer_one(self):
+        text = "# Real\n\n````md\n```bash\n# a comment\n```\n# another\n````\n\nAfter."
+        assert self.titles(text) == ["Real"]
+
+    def test_a_fence_with_a_language_opens_and_never_closes(self):
+        text = "# Real\n\n```\n```bash\n# a comment\n```\n\nAfter."
+        assert self.titles(text) == ["Real"]
+
+    def test_a_longer_fence_does_close_a_shorter_one(self):
+        text = "# One\n\n```\ncode\n`````\n\n# Two\n\nBody of two."
+        assert self.titles(text) == ["One", "Two"]
+
+    def test_an_indented_fence_counts(self):
+        text = "# Real\n\n  ```bash\n# a comment\n  ```\n\nAfter."
+        assert self.titles(text) == ["Real"]
+
+    def test_inline_code_with_three_backticks_is_not_a_fence(self):
+        text = "# One\n\n```inline``` starts this line.\n\n# Two\n\nBody of two."
+        assert self.titles(text) == ["One", "Two"]

@@ -26,7 +26,9 @@ PARAGRAPH = re.compile(r"\n\s*\n")
 # Fenced code blocks, ``` or ~~~, with whatever language tag follows the opening fence.
 # Documentation is full of shell examples, and a commented line in one begins with # in
 # exactly the way an ATX heading does.
-FENCE = re.compile(r"^(?P<fence>```+|~~~+)[^\n]*$", re.MULTILINE)
+# Up to three spaces of indent, and no backtick after a backtick fence, are Markdown's own
+# rules: the second is what tells a fence from ```inline code``` at the start of a line.
+FENCE = re.compile(r"^ {0,3}(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})(?P<info>[^\n]*)$", re.MULTILINE)
 
 # Big enough to hold a worked example, small enough that a sentence of it still matters
 # to the vector. Characters rather than tokens: it is the unit the splitter can see, and
@@ -70,13 +72,18 @@ def _fenced(text: str) -> list[tuple[int, int]]:
     An unterminated fence runs to the end of the document, which is what a Markdown
     renderer does with one and is the safer reading here: better to keep a tail of a page
     whole than to split it on something that is not a heading.
+
+    A fence is closed by the same character, at least as many of them, and nothing else on
+    the line. That is how a page about Markdown shows a ``` block inside a ```` one.
     """
     spans = []
     opener = None
     for mark in FENCE.finditer(text):
         if opener is None:
             opener = mark
-        elif mark.group("fence")[0] == opener.group("fence")[0]:
+        elif (
+            mark.group("fence").startswith(opener.group("fence")) and not mark.group("info").strip()
+        ):
             spans.append((opener.start(), mark.end()))
             opener = None
     if opener is not None:
