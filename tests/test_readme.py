@@ -108,3 +108,10 @@ class TestItAdmitsWhatIsNotChecked:
     def test_it_flags_the_unverified_image_tag(self):
         assert "unverified" in FLAT
         assert "manifest unknown" in FLAT
+
+
+def test_the_measurements_can_be_committed():
+    """docs/plan.md wants them beside the README. The ignore file said they were
+    committed on purpose, and then ignored them on the next line."""
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "measurements.txt" not in ignored

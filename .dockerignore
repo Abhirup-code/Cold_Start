@@ -21,3 +21,4 @@ Dockerfile
 .dockerignore
 .gitignore
 requirements-dev.txt
+measurements.txt

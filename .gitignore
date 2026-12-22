@@ -8,6 +8,5 @@ htmlcov/
 dist/
 build/
 *.egg-info/
-# Measurements are committed on purpose; the scratch files they come from are not.
+# measurements.txt is committed on purpose: it is the evidence for the README's numbers.
 scripts/*.raw
-measurements.txt
