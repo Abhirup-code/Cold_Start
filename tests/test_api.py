@@ -68,6 +68,14 @@ class TestIngest:
         client.post("/ingest")
         assert client.get("/healthz").json()["chunks"] == first
 
+    def test_a_second_run_says_the_chunks_are_already_there(self, client):
+        """Without this, indexing an unchanged folder reads as "0 chunks", which looks
+        like it found nothing."""
+        first = client.post("/ingest").json()
+        second = client.post("/ingest").json()
+        assert second["chunks"] == 0
+        assert second["reused"] == first["chunks"]
+
     def test_a_missing_corpus_is_404(self, stack):
         stack.settings = Settings(corpus="no/such/folder")
         response = TestClient(create_app(stack, auto_ingest=False)).post("/ingest")

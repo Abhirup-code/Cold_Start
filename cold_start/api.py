@@ -13,6 +13,7 @@ model in the way.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import re
 from dataclasses import dataclass
@@ -203,7 +204,7 @@ def create_app(stack: Stack | None = None, auto_ingest: bool | None = None) -> F
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
         except (ModelUnavailable, StoreUnavailable) as exc:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
-        return {"documents": report.documents, "chunks": report.chunks, "skipped": report.skipped}
+        return dataclasses.asdict(report)
 
     @app.get("/search")
     def search(
