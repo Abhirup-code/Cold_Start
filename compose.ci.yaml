@@ -15,9 +15,10 @@
 
 services:
   app:
-    # Without this the ollama dependency pulls the service in regardless of which
-    # services are named on the command line, which is the whole thing being avoided.
-    depends_on:
+    # !override, because compose merges mappings. Listing only qdrant here adds nothing
+    # and removes nothing: the ollama edge from compose.yaml stays, and the service comes
+    # up regardless of which ones are named on the command line.
+    depends_on: !override
       qdrant:
         condition: service_healthy
     environment:

@@ -8,6 +8,9 @@ one careless edit from being gone. These hold them.
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -15,6 +18,15 @@ import pytest
 yaml = pytest.importorskip("yaml")
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class ComposeLoader(yaml.SafeLoader):
+    """Safe YAML that also knows compose's !override, which means replace, not merge."""
+
+
+ComposeLoader.add_constructor(
+    "!override", lambda loader, node: loader.construct_mapping(node, deep=True)
+)
 COMPOSE = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
 SERVICES = COMPOSE["services"]
 
@@ -114,7 +126,9 @@ class TestCIOverride:
     proves, and the narrowing has to stay visible or somebody will read a green tick as
     meaning the answers were checked."""
 
-    OVERRIDE = yaml.safe_load((ROOT / "compose.ci.yaml").read_text(encoding="utf-8"))
+    OVERRIDE = yaml.load(
+        (ROOT / "compose.ci.yaml").read_text(encoding="utf-8"), Loader=ComposeLoader
+    )
     TEXT = (ROOT / "compose.ci.yaml").read_text(encoding="utf-8")
 
     def test_it_drops_the_ollama_dependency(self):
@@ -139,3 +153,29 @@ class TestCIOverride:
         assert set(self.OVERRIDE["services"]) == {"app"}
         assert "image" not in self.OVERRIDE["services"]["app"]
         assert "volumes" not in self.OVERRIDE
+
+    @pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker client")
+    def test_compose_itself_agrees_that_ollama_is_gone(self):
+        """Reading the override file alone said the edge was dropped. Compose, asked to
+        merge the two files, said it was not. No daemon is needed to ask."""
+        done = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-f",
+                "compose.yaml",
+                "-f",
+                "compose.ci.yaml",
+                "config",
+                "--format",
+                "json",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if "is not a docker command" in done.stderr or "unknown shorthand" in done.stderr:
+            pytest.skip("docker is here without the compose plugin")
+        assert done.returncode == 0, done.stderr
+        merged = json.loads(done.stdout)
+        assert set(merged["services"]["app"]["depends_on"]) == {"qdrant"}
