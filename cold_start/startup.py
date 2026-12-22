@@ -109,7 +109,8 @@ def select_embedder(
 
     reason = (
         f"Gave up waiting {wait_s:.0f}s for {model} at {url}. Last error: {last}. "
-        f"Pull it with: docker compose exec ollama ollama pull {model}"
+        f"Pull it with: docker compose exec ollama ollama pull {model} "
+        "and then: docker compose restart app"
     )
     if not allow_fallback:
         log.error("no embedder: %s", reason)

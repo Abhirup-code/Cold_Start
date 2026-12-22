@@ -113,6 +113,13 @@ class TestItSaysSo:
         )
         assert "ollama pull nomic-embed-text:v1.5" in got.warning
 
+    def test_the_warning_says_to_restart_afterwards(self, monkeypatch, clock):
+        """The embedder is chosen once, at start-up. Somebody who only pulled the model
+        would see the same warning afterwards and conclude the pull had not worked."""
+        _never(monkeypatch)
+        got = select_embedder("http://o", "m", wait_s=0, sleep=clock.sleep, now=clock.now)
+        assert "docker compose restart app" in got.warning
+
     def test_the_warning_keeps_the_last_real_error(self, monkeypatch, clock):
         _never(monkeypatch, ModelUnavailable("connection refused"))
         got = select_embedder("http://o", "m", wait_s=0, sleep=clock.sleep, now=clock.now)
