@@ -14,7 +14,7 @@ docker pull ghcr.io/abhirup-code/cold_start:latest
 ```
 
 Three containers: this app, Qdrant for the vectors, Ollama for the embedding and chat
-models. Three Markdown pages ship in the image and are indexed on start-up, so there is
+models. A fourth downloads the two models on the first run and exits. Three Markdown pages ship in the image and are indexed on start-up, so there is
 something to ask as soon as `up` returns.
 
 ```
@@ -30,14 +30,13 @@ gap between a project that starts and a project that works:
 
 - `up` finishes when the stack can answer, not when three processes have started. Qdrant
   and Ollama have health checks that ask them to do their job, and the app waits for
-  both.
+  both, and for the models to be downloaded.
 - A restart does not re-embed the corpus. Chunk ids are content hashes, so the store is
   asked what it already holds and only new or edited chunks are embedded.
 - Model weights live in a named volume, so a second start does not pull gigabytes again.
 - The image is built in two stages on a pinned slim base, runs as a non-root user, and
   CI fails when it grows past a stated budget.
-- When the embedding model has not finished downloading, the app answers on a fallback
-  and says so on every response, in `/healthz` and in the log. It does not quietly give
+- When the embedding model is missing anyway, the app searches on a fallback and says so on every response, in `/healthz` and in the log. It does not quietly give
   you bad answers that look like good ones.
 
 ## Numbers

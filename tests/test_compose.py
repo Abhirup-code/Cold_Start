@@ -31,8 +31,8 @@ COMPOSE = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
 SERVICES = COMPOSE["services"]
 
 
-def test_it_is_valid_yaml_with_the_three_services():
-    assert set(SERVICES) == {"app", "qdrant", "ollama"}
+def test_it_is_valid_yaml_with_the_services_it_should_have():
+    assert set(SERVICES) == {"app", "qdrant", "ollama", "models"}
 
 
 @pytest.mark.parametrize("service", ["qdrant", "ollama"])
@@ -76,8 +76,8 @@ def test_the_app_waits_for_both_of_them_to_be_healthy():
     """Not just started. depends_on without a condition waits for a process, which is
     why up finishes and the first request still fails."""
     waits = SERVICES["app"]["depends_on"]
-    assert set(waits) == {"qdrant", "ollama"}
-    assert all(w["condition"] == "service_healthy" for w in waits.values())
+    assert waits["qdrant"]["condition"] == "service_healthy"
+    assert waits["ollama"]["condition"] == "service_healthy"
 
 
 def test_the_model_weights_live_in_a_named_volume():
@@ -119,6 +119,61 @@ def test_the_unverified_tag_is_marked_as_unverified():
     text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     assert "UNVERIFIED TAG" in text
     assert "manifest unknown" in text, "say what the failure looks like"
+
+
+class TestTheModelsAreDownloaded:
+    """Nothing used to pull them. The app waited three minutes for weights that were not
+    coming, fell back to the hash embedder, and had no chat model to answer with."""
+
+    MODELS = SERVICES["models"]
+
+    def _run(self, tmp_path, have: str):
+        """Run the service's own command against a stand-in ollama that logs its calls."""
+        log = tmp_path / "calls"
+        log.write_text("", encoding="utf-8")
+        fake = tmp_path / "ollama"
+        fake.write_text(
+            f'#!/bin/sh\necho "$1 $2" >> {log}\n'
+            f'[ "$1" = show ] && {{ case " {have} " in *" $2 "*) exit 0;; esac; exit 1; }}\n'
+            '[ "$2" != broken ]\n',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        script = self.MODELS["command"][0].replace("$$", "$")
+
+        def run(embed="embed", chat="chat"):
+            env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "EMBED_MODEL": embed, "CHAT_MODEL": chat}
+            done = subprocess.run(["/bin/sh", "-c", script], env=env)
+            pulls = [c for c in log.read_text(encoding="utf-8").splitlines() if "pull" in c]
+            return done.returncode, pulls
+
+        return run
+
+    def test_the_app_waits_for_the_download_to_finish(self):
+        wait = SERVICES["app"]["depends_on"]["models"]["condition"]
+        assert wait == "service_completed_successfully"
+
+    def test_it_pulls_both(self, tmp_path):
+        assert self._run(tmp_path, have="")() == (0, ["pull embed", "pull chat"])
+
+    def test_a_second_start_does_not_need_the_internet(self, tmp_path):
+        assert self._run(tmp_path, have="embed chat")() == (0, [])
+
+    def test_a_failed_download_fails_the_service(self, tmp_path):
+        """A loop returns its last command's status, so without the exit a failed first
+        pull followed by a good second one would count as success."""
+        code, pulls = self._run(tmp_path, have="")(embed="broken")
+        assert code != 0
+        assert pulls == ["pull broken"]
+
+    def test_it_pulls_the_models_the_app_asks_for(self):
+        from cold_start.config import CHAT_MODEL, EMBED_MODEL
+
+        env = self.MODELS["environment"]
+        assert (env["EMBED_MODEL"], env["CHAT_MODEL"]) == (EMBED_MODEL, CHAT_MODEL)
+
+    def test_it_is_the_same_ollama_as_the_server(self):
+        assert self.MODELS["image"] == SERVICES["ollama"]["image"]
 
 
 class TestCIOverride:

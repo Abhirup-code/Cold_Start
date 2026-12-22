@@ -1,6 +1,6 @@
 # docker compose up
 #
-# Three services. The ordering between them is the interesting part: `up` returning
+# Three services that stay up, and one that downloads the models and exits. The ordering between them is the interesting part: `up` returning
 # should mean the stack can answer a question, not that three processes have started.
 # depends_on with service_healthy is what makes those the same thing, and it is only
 # worth anything if each health check asks the service to do its actual job.
@@ -29,7 +29,33 @@ services:
         condition: service_healthy
       ollama:
         condition: service_healthy
+      # Finished, not started: the app has nothing to answer with until both models are
+      # in the volume.
+      models:
+        condition: service_completed_successfully
     restart: unless-stopped
+
+  models:
+    # Ollama does not fetch a model because somebody asked it a question. It answers 404
+    # until it is told to pull, so without this service nothing ever downloads anything.
+    # The same image as the server, used as its client.
+    image: ollama/ollama:0.35.1
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      EMBED_MODEL: nomic-embed-text:v1.5
+      CHAT_MODEL: llama3.2:1b
+    entrypoint: ["/bin/sh", "-c"]
+    # show before pull: pull contacts the registry even for a model that is already here,
+    # which would make every later start need the internet.
+    command:
+      - |
+        for model in "$$EMBED_MODEL" "$$CHAT_MODEL"; do
+          ollama show "$$model" >/dev/null 2>&1 || ollama pull "$$model" || exit 1
+        done
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
 
   qdrant:
     # Pinned. An unpinned vector database is a storage format that can change under an
@@ -61,9 +87,8 @@ services:
       # again on every up, which is about two gigabytes over the wire.
       - ollama-models:/root/.ollama
     healthcheck:
-      # Ready here means the server answers, not that any model has downloaded. The app
-      # handles the gap: it reports which embedder it is using and falls back to the
-      # hash one until the real model exists.
+      # Ready here means the server answers, not that any model has downloaded. The
+      # models service covers that part.
       test: ["CMD-SHELL", "ollama list >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
