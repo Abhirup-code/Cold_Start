@@ -38,6 +38,12 @@ def test_an_empty_value_is_treated_as_unset():
     assert Settings.from_env({"TOP_K": ""}).top_k == Settings.top_k
 
 
+def test_every_setting_treats_empty_as_unset():
+    """An empty model name or URL is never what anybody meant."""
+    names = ["QDRANT_URL", "OLLAMA_URL", "COLLECTION", "EMBED_MODEL", "CHAT_MODEL", "CORPUS"]
+    assert Settings.from_env(dict.fromkeys(names, "")) == Settings()
+
+
 @pytest.mark.parametrize("bad", ["foor", "four", "4.5", "-"])
 def test_a_typo_in_a_number_is_refused_rather_than_ignored(bad):
     """Falling back silently means the setting did nothing and nobody finds out."""

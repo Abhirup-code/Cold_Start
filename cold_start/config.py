@@ -55,12 +55,12 @@ class Settings:
     def from_env(cls, env: dict[str, str] | None = None) -> Settings:
         source = os.environ if env is None else env
         return cls(
-            qdrant_url=source.get("QDRANT_URL", cls.qdrant_url),
-            ollama_url=source.get("OLLAMA_URL", cls.ollama_url),
-            collection=source.get("COLLECTION", cls.collection),
-            embed_model=source.get("EMBED_MODEL", cls.embed_model),
-            chat_model=source.get("CHAT_MODEL", cls.chat_model),
-            corpus=source.get("CORPUS", cls.corpus),
+            qdrant_url=source.get("QDRANT_URL") or cls.qdrant_url,
+            ollama_url=source.get("OLLAMA_URL") or cls.ollama_url,
+            collection=source.get("COLLECTION") or cls.collection,
+            embed_model=source.get("EMBED_MODEL") or cls.embed_model,
+            chat_model=source.get("CHAT_MODEL") or cls.chat_model,
+            corpus=source.get("CORPUS") or cls.corpus,
             top_k=_positive(source.get("TOP_K"), cls.top_k, "TOP_K"),
             allow_hash_fallback=_flag(
                 source.get("ALLOW_HASH_FALLBACK"), cls.allow_hash_fallback, "ALLOW_HASH_FALLBACK"

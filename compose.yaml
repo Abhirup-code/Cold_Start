@@ -20,6 +20,16 @@ services:
       QDRANT_URL: http://qdrant:6333
       OLLAMA_URL: http://ollama:11434
       CORPUS: /app/corpus
+      # Passed through from the shell or a .env file. Without these lines a container
+      # sees none of the host's variables, and `TOP_K=8 docker compose up` does nothing.
+      # Empty means unset, so the defaults stay in config.py.
+      COLLECTION: ${COLLECTION:-}
+      EMBED_MODEL: ${EMBED_MODEL:-}
+      CHAT_MODEL: ${CHAT_MODEL:-}
+      TOP_K: ${TOP_K:-}
+      AUTO_INGEST: ${AUTO_INGEST:-}
+      PULL_WAIT_S: ${PULL_WAIT_S:-}
+      ALLOW_HASH_FALLBACK: ${ALLOW_HASH_FALLBACK:-}
     volumes:
       # Read-only: the app has no business writing to the documents it indexes, and
       # mounting it rw means a bug can quietly edit the source of its own answers.
@@ -42,8 +52,8 @@ services:
     image: ollama/ollama:0.35.1
     environment:
       OLLAMA_HOST: http://ollama:11434
-      EMBED_MODEL: nomic-embed-text:v1.5
-      CHAT_MODEL: llama3.2:1b
+      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text:v1.5}
+      CHAT_MODEL: ${CHAT_MODEL:-llama3.2:1b}
     entrypoint: ["/bin/sh", "-c"]
     # show before pull: pull contacts the registry even for a model that is already here,
     # which would make every later start need the internet.

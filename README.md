@@ -36,8 +36,9 @@ gap between a project that starts and a project that works:
 - Model weights live in a named volume, so a second start does not pull gigabytes again.
 - The image is built in two stages on a pinned slim base, runs as a non-root user, and
   CI fails when it grows past a stated budget.
-- When the embedding model is missing anyway, the app searches on a fallback and says so on every response, in `/healthz` and in the log. It does not quietly give
-  you bad answers that look like good ones.
+- When the embedding model is missing anyway, the app searches on a fallback and says so
+  on every response, in `/healthz` and in the log. It does not quietly give you bad
+  answers that look like good ones.
 
 ## Numbers
 
@@ -68,7 +69,9 @@ observed one, and it says so in the file. The first real build should replace it
 
 ## Configuration
 
-Environment variables, all optional:
+Environment variables, all optional. Set them in the shell or in a `.env` file next to
+`compose.yaml`. The two URLs and `CORPUS` are fixed by compose, and only matter when
+running the app outside it.
 
 | variable | default | |
 |---|---|---|

@@ -102,6 +102,23 @@ def test_the_app_is_told_where_its_dependencies_are_by_service_name():
     assert env["OLLAMA_URL"] == "http://ollama:11434"
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "COLLECTION",
+        "EMBED_MODEL",
+        "CHAT_MODEL",
+        "TOP_K",
+        "AUTO_INGEST",
+        "PULL_WAIT_S",
+        "ALLOW_HASH_FALLBACK",
+    ],
+)
+def test_a_setting_on_the_host_reaches_the_app(name):
+    """The README lists these as settings, and compose is how it says to run this."""
+    assert SERVICES["app"]["environment"][name] == f"${{{name}:-}}"
+
+
 def test_the_app_builds_the_runtime_stage_not_the_build_stage():
     assert SERVICES["app"]["build"]["target"] == "runtime"
 
@@ -170,7 +187,8 @@ class TestTheModelsAreDownloaded:
         from cold_start.config import CHAT_MODEL, EMBED_MODEL
 
         env = self.MODELS["environment"]
-        assert (env["EMBED_MODEL"], env["CHAT_MODEL"]) == (EMBED_MODEL, CHAT_MODEL)
+        assert env["EMBED_MODEL"] == f"${{EMBED_MODEL:-{EMBED_MODEL}}}"
+        assert env["CHAT_MODEL"] == f"${{CHAT_MODEL:-{CHAT_MODEL}}}"
 
     def test_it_is_the_same_ollama_as_the_server(self):
         assert self.MODELS["image"] == SERVICES["ollama"]["image"]
