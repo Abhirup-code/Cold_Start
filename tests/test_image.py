@@ -106,6 +106,14 @@ def test_the_healthcheck_gives_up_eventually_rather_than_never():
     assert re.search(r"--retries=\d+", directives("HEALTHCHECK")[0])
 
 
+def test_the_container_is_not_called_unhealthy_while_it_is_still_waiting():
+    """The factory blocks for up to PULL_WAIT_S before the port opens."""
+    from cold_start.config import PULL_WAIT_S
+
+    start = re.search(r"--start-period=(\d+)s", directives("HEALTHCHECK")[0])
+    assert int(start.group(1)) > PULL_WAIT_S
+
+
 @pytest.mark.parametrize("heavy", [".git", ".venv", "tests", "__pycache__", "docs"])
 def test_the_build_context_leaves_the_heavy_things_behind(heavy):
     """The whole context goes to the daemon before any layer is built."""

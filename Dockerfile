@@ -53,7 +53,13 @@ EXPOSE 8000
 
 # The container's own view of whether it is working, which is not the same question as
 # whether the process is alive. Compose and any orchestrator read this one.
-HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=12 \
+#
+# The start period has to outlast PULL_WAIT_S (180 s). uvicorn does not open the port
+# until the factory returns, and the factory waits that long for the embedding model. At
+# 5 s plus twelve retries, compose called the container unhealthy at about two minutes,
+# while it was still inside the wait it had been told to do. A pass during the start
+# period counts straight away, so a quick start is not slowed down by this.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=240s --retries=12 \
     CMD python -c "import urllib.request,sys; \
 sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"
 
