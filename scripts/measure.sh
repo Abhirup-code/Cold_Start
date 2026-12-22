@@ -24,6 +24,11 @@ URL="${URL:-http://localhost:8000}"
 QUESTION="${QUESTION:-How do I index a folder?}"
 TIMEOUT_S="${TIMEOUT_S:-900}"
 OUT="${OUT:-measurements.txt}"
+# How long one question may take. This was 10 seconds, and a small model on a laptop CPU
+# can need longer than that for a first answer, when its weights are still loading from
+# disk. Giving up early does not cancel the work either: the next attempt queues behind
+# the one that was abandoned. Matches the app's own limit on a generation.
+ASK_TIMEOUT_S="${ASK_TIMEOUT_S:-120}"
 
 case "$MODE" in
 cold | warm) ;;
@@ -70,7 +75,7 @@ while :; do
     exit 1
   fi
 
-  body=$(curl -fsS -m 10 -X POST "$URL/ask" \
+  body=$(curl -fsS -m "$ASK_TIMEOUT_S" -X POST "$URL/ask" \
     -H 'content-type: application/json' \
     -d "$(python3 -c 'import json,sys; print(json.dumps({"question": sys.argv[1]}))' "$QUESTION")" \
     2>/dev/null) || body=""

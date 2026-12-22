@@ -256,3 +256,12 @@ class TestMeasureActuallyRuns:
         awkward = 'what does "up" mean, and what\'s $HOME?'
         assert self.run(tmp_path, url, QUESTION=awkward).returncode == 0
         assert questions == [awkward]
+
+    def test_a_question_gets_as_long_as_the_app_gives_the_model(self):
+        """At 10 seconds, a machine that needs 12 to answer never records a run."""
+        from cold_start.providers import OllamaGenerator
+
+        text = self.script.read_text(encoding="utf-8")
+        allowed = int(text.split("ASK_TIMEOUT_S:-", 1)[1].split("}", 1)[0])
+        assert allowed >= OllamaGenerator("http://o", "m").timeout
+        assert '-m "$ASK_TIMEOUT_S"' in text
