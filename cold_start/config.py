@@ -7,6 +7,7 @@ difference between the two ways of starting this.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 
@@ -114,6 +115,10 @@ def _seconds(raw: str | None, fallback: float, name: str) -> float:
         value = float(raw)
     except ValueError:
         raise ValueError(f"{name} must be a number, got {raw!r}") from None
+    # float() accepts these. Nothing is ever later than a deadline of nan or infinity, so
+    # start-up would wait for the model forever.
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {raw!r}")
     if value < 0:
         raise ValueError(f"{name} must not be negative, got {value}")
     return value

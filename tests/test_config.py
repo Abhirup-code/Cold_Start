@@ -101,3 +101,9 @@ class TestPullWait:
         """It is always a mistake, and quietly clamping it hides the mistake."""
         with pytest.raises(ValueError, match="must not be negative"):
             Settings.from_env({"PULL_WAIT_S": "-5"})
+
+    @pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "1e999"])
+    def test_a_wait_that_never_ends_is_refused(self, raw):
+        """float() takes all of these, and the deadline they make is never reached."""
+        with pytest.raises(ValueError, match="finite"):
+            Settings.from_env({"PULL_WAIT_S": raw})
